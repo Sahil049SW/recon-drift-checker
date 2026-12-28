@@ -606,6 +606,10 @@ summary {
   box-shadow: none;
 }
 
+.finding-card.is-reask {
+  border-left-color: var(--amber);
+}
+
 .finding-top {
   display: flex;
   gap: 12px;
@@ -675,6 +679,13 @@ summary {
   border-color: #dec9a8;
   background: #fbf1e2;
   color: #7d531d;
+}
+
+.badge-reask,
+.badge-reask-reason {
+  border-color: #dfbf8d;
+  background: var(--amber-wash);
+  color: #764713;
 }
 
 .net-sum {
@@ -759,16 +770,25 @@ summary {
   border-top: 1px solid var(--rule-soft);
 }
 
-.signed-stamp {
+.signed-stamp,
+.reask-stamp {
   display: flex;
   flex: 1 1 280px;
   flex-wrap: wrap;
   gap: 6px 10px;
   align-items: center;
   padding: 9px 11px;
-  border: 1px solid var(--sage-rule);
   border-radius: 4px;
+}
+
+.signed-stamp {
+  border: 1px solid var(--sage-rule);
   background: var(--sage-wash);
+}
+
+.reask-stamp {
+  border: 1px solid #dfbf8d;
+  background: var(--amber-wash);
 }
 
 .signed-meta {
@@ -1061,7 +1081,8 @@ summary {
     width: 100%;
   }
 
-  .signed-stamp {
+  .signed-stamp,
+  .reask-stamp {
     flex-basis: 100%;
   }
 

@@ -309,15 +309,15 @@ describe("Rule 3: rounding matches", () => {
 describe("deterministic sorting", () => {
   it("sorts largest absolute dollar impact first and highlights label changes", () => {
     const rows = [
-      row("2026-01", -2000, "Same"),
-      row("2026-02", -2000, "Same"),
+      row("2026-01", -1800, "Same"),
+      row("2026-02", -1800, "Same"),
       row("2026-01", 2000, "First label"),
       row("2026-02", 2000, "Second label"),
       row("2026-01", 500, "Tiny"),
       row("2026-02", 500, "Tiny"),
     ];
     const report = analyzeCloseDrift(rows, { minThresholdCents: 0 });
-    expect(report.exactRepeats.map((f) => f.amountCents)).toEqual([2000, -2000, 500]);
+    expect(report.exactRepeats.map((f) => f.amountCents)).toEqual([2000, -1800, 500]);
     expect(report.exactRepeats[0]?.labelChanged).toBe(true);
     expect(report.exactRepeats[1]?.labelChanged).toBe(false);
 
@@ -345,7 +345,7 @@ describe("built-in 6-month sample dataset", () => {
     const report = analyzeCloseDrift(parsed.rows);
 
     expect(report.filteredBelowThresholdCount).toBe(2);
-    expect(report.exactRepeats.map((f) => f.amountCents)).toEqual([431200, 194000, -3500]);
+    expect(report.exactRepeats.map((f) => f.amountCents)).toEqual([431200, -3500]);
 
     const brad = report.exactRepeats[0]!;
     expect(brad.fingerprint).toBe("exact:431200");
@@ -376,7 +376,8 @@ describe("built-in 6-month sample dataset", () => {
     ]);
 
     expect(report.exactRepeats.some((f) => f.amountCents === 600)).toBe(false);
-    expect(report.exactRepeats.length).toBe(3);
+    expect(report.exactRepeats.some((f) => f.amountCents === 194000)).toBe(false);
+    expect(report.exactRepeats.length).toBe(2);
   });
 
   it("finds the resolved and bouncing sign-flips", async () => {
@@ -435,5 +436,81 @@ describe("built-in 6-month sample dataset", () => {
     expect(petty.distinctPeriodCount).toBe(2);
     expect(petty.distinctLabels).toEqual(["petty cash variance"]);
     expect(petty.occurrences.map((o) => o.period)).toEqual(["2026-10", "2026-11"]);
+    expect(report.exactRepeats.some((f) => Math.abs(f.amountCents) === 194000)).toBe(
+      false,
+    );
+  });
+});
+
+describe("sign-flip / exact-repeat deduplication", () => {
+  it("lists the sample $1,940 item only under bouncing sign-flips", async () => {
+    const parsed = await sampleRows();
+    const report = analyzeCloseDrift(parsed.rows);
+
+    expect(report.exactRepeats.map((f) => f.fingerprint)).toEqual([
+      "exact:431200",
+      "exact:-3500",
+    ]);
+    expect(report.signFlips.map((f) => f.fingerprint)).toEqual([
+      "signflip:285000",
+      "signflip:194000",
+    ]);
+    expect(
+      report.exactRepeats.filter((f) => Math.abs(f.amountCents) === 194000),
+    ).toEqual([]);
+    expect(report.signFlips.find((f) => f.absCents === 194000)?.status).toBe(
+      "bouncing",
+    );
+  });
+
+  it("removes both signed exact repeats when a bouncing amount repeats on either sign", () => {
+    const report = analyzeCloseDrift([
+      row("2026-09", 194000, "Deposit timing", "", 1),
+      row("2026-10", -194000, "Deposit timing", "", 2),
+      row("2026-11", 194000, "Deposit timing", "", 3),
+      row("2026-12", -194000, "Deposit timing", "", 4),
+    ]);
+    expect(report.signFlips).toHaveLength(1);
+    expect(report.signFlips[0]?.status).toBe("bouncing");
+    expect(report.exactRepeats).toEqual([]);
+  });
+
+  it("also suppresses exact repeats that collide with a likely resolved reversal", () => {
+    const report = analyzeCloseDrift([
+      row("2026-10", 100000, "Settlement", "", 1),
+      row("2026-11", 100000, "Settlement", "", 2),
+      row("2026-12", -100000, "Settlement", "", 3),
+      row("2026-12", -100000, "Settlement", "", 4),
+    ]);
+    expect(report.signFlips).toHaveLength(1);
+    expect(report.signFlips[0]?.status).toBe("likely_resolved");
+    expect(report.exactRepeats).toEqual([]);
+  });
+
+  it("keeps exact repeats whose absolute amount is not a sign-flip", () => {
+    const report = analyzeCloseDrift([
+      row("2026-10", 431200, "timing", "", 1),
+      row("2026-11", 431200, "deposits in transit", "", 2),
+      row("2026-08", 285000, "Payroll clearing", "", 3),
+      row("2026-09", -285000, "Payroll clearing", "", 4),
+    ]);
+    expect(report.exactRepeats.map((f) => f.fingerprint)).toEqual(["exact:431200"]);
+    expect(report.signFlips.map((f) => f.fingerprint)).toEqual(["signflip:285000"]);
+  });
+
+  it("does not let rounding clusters resurrect a deduplicated sign-flip amount", () => {
+    const rows = [
+      row("2026-09", 194000, "Deposit timing", "", 1),
+      row("2026-10", -194000, "Deposit timing", "", 2),
+      row("2026-11", 194000, "Deposit timing", "", 3),
+      row("2026-10", 84200, "FX settlement rounding", "", 4),
+      row("2026-11", 84245, "FX settlement rounding", "", 5),
+    ];
+    const report = analyzeCloseDrift(rows, { includeRounding: true });
+    expect(report.exactRepeats).toEqual([]);
+    expect(report.signFlips.map((f) => f.absCents)).toEqual([194000]);
+    expect(report.roundingMatches.map((f) => f.fingerprint)).toEqual([
+      "rounding:84200:84245",
+    ]);
   });
 });

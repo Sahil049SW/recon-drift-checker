@@ -8,11 +8,14 @@ import {
 import { SAMPLE_CLOSE_CSV } from "./sample";
 import {
   computeDatasetKey,
+  evaluateSignOff,
   exportAuditCsv,
   exportAuditJson,
   loadSignOffs,
+  reaskReasonLabel,
   removeSignOff,
   saveSignOff,
+  type SignOffEvaluation,
   type SignOffRecord,
 } from "./signoff";
 import type { CloseRow, ColumnMapping, ParsedSheet, ParseResult } from "./types";
@@ -145,7 +148,7 @@ const exportCsvButton = button("Export Audit CSV", "btn", () => {
   if (!report) return;
   downloadFile(
     "recon-drift-audit.csv",
-    exportAuditCsv(report, signOffs),
+    exportAuditCsv(report, signOffs, new Date()),
     "text/csv;charset=utf-8",
   );
 });
@@ -153,7 +156,7 @@ const exportJsonButton = button("Export Audit JSON", "btn", () => {
   if (!report) return;
   downloadFile(
     "recon-drift-audit.json",
-    exportAuditJson(report, signOffs),
+    exportAuditJson(report, signOffs, new Date()),
     "application/json;charset=utf-8",
   );
 });
@@ -426,27 +429,53 @@ function findSignOff(fingerprint: string): SignOffRecord | undefined {
   return signOffs.find((signOff) => signOff.fingerprint === fingerprint);
 }
 
+function findingEvaluation(finding: DriftFinding): SignOffEvaluation {
+  return evaluateSignOff(findSignOff(finding.fingerprint), finding, new Date());
+}
+
+function isActivelyAcknowledged(finding: DriftFinding): boolean {
+  return findingEvaluation(finding).status === "active";
+}
+
+function appendPriorSignOffMeta(stamp: HTMLElement, signOff: SignOffRecord): void {
+  const meta = el("span", "signed-meta");
+  meta.append(
+    el("strong", "signed-who", signOff.reviewerName),
+    el("span", "signed-date", signOff.reviewedAt),
+  );
+  stamp.append(meta);
+  if (signOff.note) {
+    stamp.append(el("p", "signed-note", signOff.note));
+  }
+}
+
+function undoSignOff(fingerprint: string): void {
+  removeSignOff(fingerprint, datasetKey);
+  signOffs = loadSignOffs(datasetKey);
+  activeSignOffFingerprint = null;
+  refreshAnalysis(false);
+}
+
+function openSignOffForm(fingerprint: string): void {
+  activeSignOffFingerprint = fingerprint;
+  renderResults();
+  const firstInput = resultsRoot.querySelector<HTMLInputElement>(
+    'input[name="reviewerName"]',
+  );
+  firstInput?.focus();
+}
+
 function appendSignOffControl(container: HTMLElement, finding: DriftFinding): void {
   const area = el("div", "signoff-area");
-  const signOff = findSignOff(finding.fingerprint);
+  const evaluation = findingEvaluation(finding);
+  const signOff = evaluation.record;
 
-  if (signOff) {
+  if (evaluation.status === "active" && signOff) {
     const stamp = el("div", "signed-stamp");
     stamp.append(el("span", "badge badge-signed", "Acknowledged"));
-    const meta = el("span", "signed-meta");
-    meta.append(
-      el("strong", "signed-who", signOff.reviewerName),
-      el("span", "signed-date", signOff.reviewedAt),
-    );
-    stamp.append(meta);
-    if (signOff.note) {
-      stamp.append(el("p", "signed-note", signOff.note));
-    }
+    appendPriorSignOffMeta(stamp, signOff);
     const undoButton = button("Undo sign-off", "btn btn-quiet", () => {
-      removeSignOff(finding.fingerprint, datasetKey);
-      signOffs = loadSignOffs(datasetKey);
-      activeSignOffFingerprint = null;
-      refreshAnalysis(false);
+      undoSignOff(finding.fingerprint);
     });
     area.append(stamp, undoButton);
   } else if (activeSignOffFingerprint === finding.fingerprint) {
@@ -514,6 +543,7 @@ function appendSignOffControl(container: HTMLElement, finding: DriftFinding): vo
           reviewerName,
           reviewedAt,
           note: noteInput.value.trim(),
+          labels: [...finding.distinctLabels],
         },
         datasetKey,
       );
@@ -530,19 +560,34 @@ function appendSignOffControl(container: HTMLElement, finding: DriftFinding): vo
 
     area.append(form);
   } else {
+    if (evaluation.status === "expired" && signOff) {
+      const stamp = el("div", "reask-stamp");
+      stamp.append(el("span", "badge badge-reask", "Re-ask"));
+      for (const reason of evaluation.reaskReasons) {
+        stamp.append(
+          el("span", "badge badge-reask-reason", reaskReasonLabel(reason)),
+        );
+      }
+      appendPriorSignOffMeta(stamp, signOff);
+      area.append(stamp);
+    }
     const knowButton = button(
-      "I know about this one",
+      evaluation.status === "expired"
+        ? "Re-confirm: I know about this one"
+        : "I know about this one",
       "btn btn-accent",
       () => {
-        activeSignOffFingerprint = finding.fingerprint;
-        renderResults();
-        const firstInput = resultsRoot.querySelector<HTMLInputElement>(
-          'input[name="reviewerName"]',
-        );
-        firstInput?.focus();
+        openSignOffForm(finding.fingerprint);
       },
     );
     area.append(knowButton);
+    if (evaluation.status === "expired") {
+      area.append(
+        button("Undo sign-off", "btn btn-quiet", () => {
+          undoSignOff(finding.fingerprint);
+        }),
+      );
+    }
   }
 
   container.append(area);
@@ -577,10 +622,11 @@ function renderOccurrenceList(
 }
 
 function renderExactCard(finding: DriftReport["exactRepeats"][number]): HTMLElement {
-  const signed = Boolean(findSignOff(finding.fingerprint));
+  const evaluation = findingEvaluation(finding);
+  const signed = evaluation.status === "active";
   const card = el(
     "article",
-    `finding-card exact-card${finding.labelChanged ? " is-label-changed" : ""}${signed ? " is-acknowledged" : ""}`,
+    `finding-card exact-card${finding.labelChanged ? " is-label-changed" : ""}${signed ? " is-acknowledged" : ""}${evaluation.status === "expired" ? " is-reask" : ""}`,
   );
   const top = el("div", "finding-top");
   const identity = el("div", "finding-identity");
@@ -610,10 +656,11 @@ function renderSignFlipCard(
   finding: DriftReport["signFlips"][number],
   resolved: boolean,
 ): HTMLElement {
-  const signed = Boolean(findSignOff(finding.fingerprint));
+  const evaluation = findingEvaluation(finding);
+  const signed = evaluation.status === "active";
   const card = el(
     "article",
-    `finding-card signflip-card ${resolved ? "is-resolved" : "is-bouncing"}${signed ? " is-acknowledged" : ""}`,
+    `finding-card signflip-card ${resolved ? "is-resolved" : "is-bouncing"}${signed ? " is-acknowledged" : ""}${evaluation.status === "expired" ? " is-reask" : ""}`,
   );
   const top = el("div", "finding-top");
   const identity = el("div", "finding-identity");
@@ -655,10 +702,11 @@ function renderSignFlipCard(
 function renderRoundingCard(
   finding: DriftReport["roundingMatches"][number],
 ): HTMLElement {
-  const signed = Boolean(findSignOff(finding.fingerprint));
+  const evaluation = findingEvaluation(finding);
+  const signed = evaluation.status === "active";
   const card = el(
     "article",
-    `finding-card rounding-card${signed ? " is-acknowledged" : ""}`,
+    `finding-card rounding-card${signed ? " is-acknowledged" : ""}${evaluation.status === "expired" ? " is-reask" : ""}`,
   );
   const top = el("div", "finding-top");
   const identity = el("div", "finding-identity");
@@ -719,16 +767,13 @@ function renderMetrics(
   const resolved = currentReport.signFlips.filter(
     (finding) => finding.status === "likely_resolved",
   ).length;
-  const allFingerprints = new Set([
-    ...currentReport.exactRepeats.map((finding) => finding.fingerprint),
-    ...currentReport.signFlips.map((finding) => finding.fingerprint),
-    ...currentReport.roundingMatches.map((finding) => finding.fingerprint),
-  ]);
-  const signOffFingerprints = new Set(
-    signOffs.map((signOff) => signOff.fingerprint),
-  );
-  const acknowledged = [...allFingerprints].filter((fingerprint) =>
-    signOffFingerprints.has(fingerprint),
+  const allFindings: DriftFinding[] = [
+    ...currentReport.exactRepeats,
+    ...currentReport.signFlips,
+    ...currentReport.roundingMatches,
+  ];
+  const acknowledged = allFindings.filter((finding) =>
+    isActivelyAcknowledged(finding),
   ).length;
 
   const metrics = [
@@ -755,7 +800,7 @@ function renderMetrics(
     {
       label: "Acknowledged",
       value: acknowledged,
-      detail: "Signed off",
+      detail: "Active sign-offs",
     },
   ];
   const strip = el("section", "metrics");
@@ -777,7 +822,7 @@ function renderExactSection(currentReport: DriftReport): HTMLElement {
   const heading = sectionHeading(
     "Exact Amount Repeats",
     currentReport.exactRepeats.length,
-    "Same signed amount in two or more periods.",
+    "Same signed amount in two or more periods. Amounts already classified as sign-flips appear only in that section.",
   );
   section.append(heading);
   if (currentReport.exactRepeats.length === 0) {
