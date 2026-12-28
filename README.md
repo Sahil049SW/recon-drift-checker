@@ -9,13 +9,13 @@ It compares up to 6 months of reconciling items using deterministic integer-cent
 - Runs 100% in your browser — no file upload.
 - Static client-side TypeScript bundle served with Content-Security-Policy: connect-src 'none'. Your books never leave your machine.
 
-## What v1 Checks
+## What v2 Checks
 
-1. Exact Amount Repeats (ON by default): Flags any exact signed dollar amount appearing across 2+ calendar months, showing every month and every label it wore (highlighting label changes).
+1. Exact Amount Repeats (ON by default): Flags any exact signed dollar amount appearing across 2+ calendar months, showing every month and every label it wore (highlighting label changes). If that absolute amount is already classified as a sign-flip, it appears only under Sign-Flip so one reconciling problem is never listed twice.
 2. Sign-Flip & Bounce Detection (ON by default): Matches opposite-sign exact amounts across months with an explicit net sum. A reversal that nets to $0.00 and never returns is separated as Likely Resolved Reversal; one that returns in a later month is flagged prominently as Bouncing ("Playing Catch").
 3. Within-$1 Rounding List (OFF by default): Separate opt-in list for same-sign amounts within $1.00 across months so the first run never overwhelms a reviewer with rounding noise.
 4. Minimum Dollar Threshold: Editable floor (default $25, changeable to $0) so you aren't chasing $6.
-5. Known-Item Sign-Off ("I know about this one"): Mark expected repeats (such as a $35 monthly bank fee) with reviewer name, date, and optional note. Scoped per dataset in localStorage and exportable to CSV/JSON as audit evidence (with spreadsheet formula-injection neutralization).
+5. Known-Item Sign-Off ("I know about this one"): Mark expected repeats (such as a $35 monthly bank fee) with reviewer name, date, and optional note. A saved sign-off stays active for 3 calendar months and while the item's labels match the labels stored at sign-off. After 3 months, or if a new or altered label appears, the card re-asks the reviewer and shows the prior reviewer and date. v1 sign-off records in localStorage still load. Scoped per dataset and exportable to CSV/JSON as audit evidence, including active / expired / unreviewed status (with spreadsheet formula-injection neutralization).
 
 Includes a 1-click "Load 6-Month Sample Close" dataset so you can test every rule immediately.
 

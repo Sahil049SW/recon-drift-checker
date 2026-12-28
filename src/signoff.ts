@@ -2,6 +2,12 @@ import type { DriftFinding, DriftReport } from "./engine";
 import { formatCents } from "./money";
 import type { CloseRow } from "./types";
 
+export const SIGN_OFF_TTL_MONTHS = 3;
+
+export type ClockNow = Date | string;
+export type SignOffStatus = "active" | "expired" | "unreviewed";
+export type SignOffReaskReason = "expired_after_3_months" | "label_changed";
+
 export interface SignOffRecord {
   fingerprint: string;
   kind: string;
@@ -9,11 +15,24 @@ export interface SignOffRecord {
   reviewerName: string;
   reviewedAt: string;
   note: string;
+  labels?: string[];
 }
 
 export interface SignOffWriteResult {
   ok: boolean;
   error?: string;
+}
+
+export interface SignOffEvaluation {
+  status: SignOffStatus;
+  record: SignOffRecord | null;
+  reaskReasons: SignOffReaskReason[];
+}
+
+interface CalendarDate {
+  year: number;
+  month: number;
+  day: number;
 }
 
 export function computeDatasetKey(rows: CloseRow[]): string {
@@ -49,6 +68,10 @@ function getStorage(): Storage | null {
   }
 }
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
 function isSignOffRecord(value: unknown): value is SignOffRecord {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
@@ -63,6 +86,36 @@ function isSignOffRecord(value: unknown): value is SignOffRecord {
   );
 }
 
+export function normalizeSignOffLabels(labels: readonly string[]): string[] {
+  return [
+    ...new Set(
+      labels
+        .map((label) => label.trim().toLowerCase().replace(/\s+/g, " "))
+        .filter((label) => label !== ""),
+    ),
+  ].sort();
+}
+
+function storedLabels(value: SignOffRecord): string[] | undefined {
+  const raw = (value as SignOffRecord & { labels?: unknown }).labels;
+  if (!isStringArray(raw)) return undefined;
+  return normalizeSignOffLabels(raw);
+}
+
+function canonicalizeRecord(value: SignOffRecord): SignOffRecord {
+  const record: SignOffRecord = {
+    fingerprint: value.fingerprint,
+    kind: value.kind,
+    amountCents: value.amountCents,
+    reviewerName: value.reviewerName,
+    reviewedAt: value.reviewedAt,
+    note: value.note,
+  };
+  const labels = storedLabels(value);
+  if (labels) record.labels = labels;
+  return record;
+}
+
 function parseStoredSignOffs(raw: string | null): SignOffRecord[] {
   if (!raw) return [];
   try {
@@ -74,7 +127,7 @@ function parseStoredSignOffs(raw: string | null): SignOffRecord[] {
       if (byFingerprint.has(value.fingerprint)) {
         byFingerprint.delete(value.fingerprint);
       }
-      byFingerprint.set(value.fingerprint, value);
+      byFingerprint.set(value.fingerprint, canonicalizeRecord(value));
     }
     return [...byFingerprint.values()];
   } catch {
@@ -110,7 +163,7 @@ export function saveSignOff(
     const records = parseStoredSignOffs(
       storage.getItem(signOffStorageKey(datasetKey)),
     ).filter((item) => item.fingerprint !== record.fingerprint);
-    records.push(record);
+    records.push(canonicalizeRecord(record));
     storage.setItem(signOffStorageKey(datasetKey), JSON.stringify(records));
     return { ok: true };
   } catch (error) {
@@ -135,6 +188,96 @@ export function removeSignOff(
   } catch (error) {
     return { ok: false, error: storageError(error) };
   }
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+function daysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+function parseCalendarDate(value: string): CalendarDate | null {
+  const match = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
+    return null;
+  }
+  return { year, month, day };
+}
+
+function formatCalendarDate(date: CalendarDate): string {
+  return `${String(date.year).padStart(4, "0")}-${pad2(date.month)}-${pad2(date.day)}`;
+}
+
+export function calendarDateFromNow(now: ClockNow = new Date()): string | null {
+  if (typeof now === "string") {
+    const parsed = parseCalendarDate(now.slice(0, 10));
+    return parsed ? formatCalendarDate(parsed) : null;
+  }
+  if (!(now instanceof Date) || Number.isNaN(now.getTime())) return null;
+  return formatCalendarDate({
+    year: now.getFullYear(),
+    month: now.getMonth() + 1,
+    day: now.getDate(),
+  });
+}
+
+export function addCalendarMonths(
+  isoDate: string,
+  months: number,
+): string | null {
+  const parsed = parseCalendarDate(isoDate);
+  if (!parsed || !Number.isInteger(months)) return null;
+  const total = parsed.year * 12 + (parsed.month - 1) + months;
+  const year = Math.floor(total / 12);
+  const month = (total % 12) + 1;
+  const day = Math.min(parsed.day, daysInMonth(year, month));
+  return formatCalendarDate({ year, month, day });
+}
+
+function labelsChanged(record: SignOffRecord, finding: DriftFinding): boolean {
+  if (!record.labels) return false;
+  const signed = normalizeSignOffLabels(record.labels);
+  const current = normalizeSignOffLabels(finding.distinctLabels);
+  if (signed.length !== current.length) return true;
+  return signed.some((label, index) => label !== current[index]);
+}
+
+export function evaluateSignOff(
+  record: SignOffRecord | undefined,
+  finding: DriftFinding,
+  now: ClockNow = new Date(),
+): SignOffEvaluation {
+  if (!record) {
+    return { status: "unreviewed", record: null, reaskReasons: [] };
+  }
+
+  const reasons: SignOffReaskReason[] = [];
+  const today = calendarDateFromNow(now);
+  const expiresOn = addCalendarMonths(record.reviewedAt, SIGN_OFF_TTL_MONTHS);
+  if (!today || !expiresOn || today >= expiresOn) {
+    reasons.push("expired_after_3_months");
+  }
+  if (labelsChanged(record, finding)) {
+    reasons.push("label_changed");
+  }
+
+  if (reasons.length > 0) {
+    return { status: "expired", record, reaskReasons: reasons };
+  }
+  return { status: "active", record, reaskReasons: [] };
+}
+
+export function reaskReasonLabel(reason: SignOffReaskReason): string {
+  if (reason === "expired_after_3_months") {
+    return "Expired after 3 months";
+  }
+  return "Label changed since sign-off";
 }
 
 function findingStatus(finding: DriftFinding): string {
@@ -162,7 +305,11 @@ function findingAccounts(finding: DriftFinding): string {
   return uniqueInOrder(finding.occurrences.map((row) => row.account)).join("; ");
 }
 
-function auditRows(report: DriftReport, signOffs: SignOffRecord[]) {
+function auditRows(
+  report: DriftReport,
+  signOffs: SignOffRecord[],
+  now: ClockNow,
+) {
   const byFingerprint = new Map(signOffs.map((signOff) => [signOff.fingerprint, signOff]));
   const findings: DriftFinding[] = [
     ...report.exactRepeats,
@@ -171,7 +318,12 @@ function auditRows(report: DriftReport, signOffs: SignOffRecord[]) {
   ];
 
   return findings.map((finding) => {
-    const signOff = byFingerprint.get(finding.fingerprint);
+    const evaluation = evaluateSignOff(
+      byFingerprint.get(finding.fingerprint),
+      finding,
+      now,
+    );
+    const signOff = evaluation.record;
     const netSumCents = finding.kind === "sign_flip" ? finding.netSumCents : null;
     return {
       finding,
@@ -185,7 +337,9 @@ function auditRows(report: DriftReport, signOffs: SignOffRecord[]) {
       months: findingMonths(finding),
       labels: finding.distinctLabels,
       account: findingAccounts(finding),
-      acknowledged: Boolean(signOff),
+      acknowledged: evaluation.status === "active",
+      signOffStatus: evaluation.status,
+      reaskReason: evaluation.reaskReasons.join("; "),
       reviewerName: signOff?.reviewerName ?? "",
       reviewedAt: signOff?.reviewedAt ?? "",
       note: signOff?.note ?? "",
@@ -193,8 +347,12 @@ function auditRows(report: DriftReport, signOffs: SignOffRecord[]) {
   });
 }
 
-export function exportAuditJson(report: DriftReport, signOffs: SignOffRecord[]): string {
-  const findings = auditRows(report, signOffs).map(
+export function exportAuditJson(
+  report: DriftReport,
+  signOffs: SignOffRecord[],
+  now: ClockNow = new Date(),
+): string {
+  const findings = auditRows(report, signOffs, now).map(
     ({ finding: _finding, ...row }) => row,
   );
   return JSON.stringify(
@@ -207,7 +365,7 @@ export function exportAuditJson(report: DriftReport, signOffs: SignOffRecord[]):
   );
 }
 
-function csvField(value: string, neutralize = false): string {
+function csvField(value: string, neutralize = true): string {
   const escaped =
     neutralize && /^(?:[\s\r\n\t]*[=+\-@]|[\t\r\n])/.test(value)
       ? `'${value}`
@@ -218,7 +376,11 @@ function csvField(value: string, neutralize = false): string {
   return escaped;
 }
 
-export function exportAuditCsv(report: DriftReport, signOffs: SignOffRecord[]): string {
+export function exportAuditCsv(
+  report: DriftReport,
+  signOffs: SignOffRecord[],
+  now: ClockNow = new Date(),
+): string {
   const header = [
     "fingerprint",
     "finding_type",
@@ -229,27 +391,33 @@ export function exportAuditCsv(report: DriftReport, signOffs: SignOffRecord[]): 
     "labels",
     "account",
     "acknowledged",
+    "sign_off_status",
+    "reask_reason",
     "reviewer_name",
     "review_date",
     "note",
   ];
-  const lines = [header.join(",")];
-  for (const row of auditRows(report, signOffs)) {
+  const lines = [header.map((value) => csvField(value, false)).join(",")];
+  for (const row of auditRows(report, signOffs, now)) {
     const fields: [string, boolean?][] = [
       [row.fingerprint],
       [row.kind],
       [row.status],
-      [row.amount],
-      [row.netSum ?? ""],
-      [row.months.join("; "), true],
-      [row.labels.join("; "), true],
-      [row.account, true],
+      [row.amount, false],
+      [row.netSum ?? "", false],
+      [row.months.join("; ")],
+      [row.labels.join("; ")],
+      [row.account],
       [row.acknowledged ? "yes" : "no"],
-      [row.reviewerName, true],
-      [row.reviewedAt, true],
-      [row.note, true],
+      [row.signOffStatus],
+      [row.reaskReason],
+      [row.reviewerName],
+      [row.reviewedAt],
+      [row.note],
     ];
-    lines.push(fields.map(([value, neutralize]) => csvField(value, neutralize)).join(","));
+    lines.push(
+      fields.map(([value, neutralize]) => csvField(value, neutralize)).join(","),
+    );
   }
   return lines.join("\r\n") + "\r\n";
 }

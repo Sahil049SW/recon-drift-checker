@@ -139,8 +139,6 @@ export function analyzeCloseDrift(
       ...meta,
     });
   }
-  exactRepeats.sort(compareFindings);
-
   const absGroups = new Map<number, CloseRow[]>();
   for (const row of usable) {
     const absCents = Math.abs(row.amountCents);
@@ -197,6 +195,14 @@ export function analyzeCloseDrift(
   }
   signFlips.sort(compareFindings);
 
+  // A sign-flip already covers every signed occurrence of that absolute amount.
+  // Keep the item once, under Sign-Flip, so Exact Repeats cannot double-count it.
+  const signFlipAbsCents = new Set(signFlips.map((finding) => finding.absCents));
+  const dedupedExactRepeats = exactRepeats.filter(
+    (finding) => !signFlipAbsCents.has(Math.abs(finding.amountCents)),
+  );
+  dedupedExactRepeats.sort(compareFindings);
+
   const roundingMatches: RoundingMatch[] = [];
   if (includeRounding && roundingToleranceCents >= 1) {
     for (const positive of [true, false]) {
@@ -249,7 +255,7 @@ export function analyzeCloseDrift(
   roundingMatches.sort(compareFindings);
 
   return {
-    exactRepeats,
+    exactRepeats: dedupedExactRepeats,
     signFlips,
     roundingMatches,
     filteredBelowThresholdCount,

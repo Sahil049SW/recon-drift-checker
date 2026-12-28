@@ -3,7 +3,9 @@ import { analyzeCloseDrift } from "../src/engine";
 import { detectColumns, normalizeRows, parseCsvText, parseSpreadsheetFile } from "../src/parser";
 import { SAMPLE_CLOSE_CSV } from "../src/sample";
 import {
+  addCalendarMonths,
   computeDatasetKey,
+  evaluateSignOff,
   exportAuditCsv,
   exportAuditJson,
   loadSignOffs,
@@ -11,6 +13,7 @@ import {
   saveSignOff,
   type SignOffRecord,
 } from "../src/signoff";
+import type { DriftFinding } from "../src/engine";
 import type { CloseRow } from "../src/types";
 
 function makeStorage(): Storage {
@@ -245,9 +248,9 @@ describe("audit exports", () => {
         note: "Still bouncing",
       }),
     ];
-    const parsed = JSON.parse(exportAuditJson(report, signOffs));
+    const parsed = JSON.parse(exportAuditJson(report, signOffs, "2027-01-15"));
     expect(parsed.filteredBelowThresholdCount).toBe(2);
-    expect(parsed.findings).toHaveLength(5);
+    expect(parsed.findings).toHaveLength(4);
 
     const brad = parsed.findings.find(
       (f: { fingerprint: string }) => f.fingerprint === "exact:431200",
@@ -263,6 +266,8 @@ describe("audit exports", () => {
       labels: ["bank fees to research", "deposits in transit", "timing"],
       account: "1200",
       acknowledged: true,
+      signOffStatus: "active",
+      reaskReason: "",
       reviewerName: "Brad",
       reviewedAt: "2026-12-31",
       note: "Confirmed timing difference",
@@ -279,6 +284,8 @@ describe("audit exports", () => {
       netSumCents: 0,
       netSum: "$0.00",
       acknowledged: false,
+      signOffStatus: "unreviewed",
+      reaskReason: "",
       reviewerName: "",
       reviewedAt: "",
       note: "",
@@ -293,10 +300,18 @@ describe("audit exports", () => {
       netSumCents: 194000,
       netSum: "+$1,940.00",
       acknowledged: true,
+      signOffStatus: "active",
+      reaskReason: "",
       reviewerName: "Ada",
       reviewedAt: "2027-01-02",
       note: "Still bouncing",
     });
+
+    expect(
+      parsed.findings.some(
+        (f: { fingerprint: string }) => f.fingerprint === "exact:194000",
+      ),
+    ).toBe(false);
   });
 
   it("exports RFC-4180 CSV with required columns, yes/no acknowledgement, and explicit sign-flip net sums", async () => {
@@ -311,7 +326,7 @@ describe("audit exports", () => {
         note: 'Still "bouncing"',
       }),
     ];
-    const csv = exportAuditCsv(report, signOffs);
+    const csv = exportAuditCsv(report, signOffs, "2027-01-15");
     const rows = parseCsvText(csv);
     const header = rows[0]!;
     expect(header).toEqual([
@@ -324,11 +339,13 @@ describe("audit exports", () => {
       "labels",
       "account",
       "acknowledged",
+      "sign_off_status",
+      "reask_reason",
       "reviewer_name",
       "review_date",
       "note",
     ]);
-    expect(rows).toHaveLength(6);
+    expect(rows).toHaveLength(5);
 
     const index = Object.fromEntries(header.map((name, i) => [name, i]));
     const byFp = new Map(rows.slice(1).map((r) => [r[index.fingerprint!], r]));
@@ -342,23 +359,29 @@ describe("audit exports", () => {
     expect(brad[index.labels!]).toBe("bank fees to research; deposits in transit; timing");
     expect(brad[index.account!]).toBe("1200");
     expect(brad[index.acknowledged!]).toBe("no");
+    expect(brad[index.sign_off_status!]).toBe("unreviewed");
+    expect(brad[index.reask_reason!]).toBe("");
     expect(brad[index.reviewer_name!]).toBe("");
 
     const fee = byFp.get("exact:-3500")!;
     expect(fee[index.amount!]).toBe("-$35.00");
     expect(fee[index.net_sum!]).toBe("");
     expect(fee[index.acknowledged!]).toBe("no");
+    expect(fee[index.sign_off_status!]).toBe("unreviewed");
 
     const resolved = byFp.get("signflip:285000")!;
     expect(resolved[index.status!]).toBe("likely_resolved");
     expect(resolved[index.net_sum!]).toBe("$0.00");
     expect(resolved[index.acknowledged!]).toBe("no");
+    expect(resolved[index.sign_off_status!]).toBe("unreviewed");
 
     const bouncing = byFp.get("signflip:194000")!;
     expect(bouncing[index.status!]).toBe("bouncing");
     expect(bouncing[index.amount!]).toBe("$1,940.00");
     expect(bouncing[index.net_sum!]).toBe("+$1,940.00");
     expect(bouncing[index.acknowledged!]).toBe("yes");
+    expect(bouncing[index.sign_off_status!]).toBe("active");
+    expect(bouncing[index.reask_reason!]).toBe("");
     expect(bouncing[index.reviewer_name!]).toBe("Ada, Lovelace");
     expect(bouncing[index.review_date!]).toBe("2027-01-02");
     expect(bouncing[index.note!]).toBe('Still "bouncing"');
@@ -373,13 +396,17 @@ describe("audit exports", () => {
     const fingerprint = report.exactRepeats[0]!.fingerprint;
 
     for (const prefix of ["=", "+", "-", "@", "\t", "\r"]) {
-      const csv = exportAuditCsv(report, [
-        record({
-          fingerprint,
-          reviewerName: `${prefix}reviewer`,
-          note: `${prefix}note, with "quotes"\nand newline`,
-        }),
-      ]);
+      const csv = exportAuditCsv(
+        report,
+        [
+          record({
+            fingerprint,
+            reviewerName: `${prefix}reviewer`,
+            note: `${prefix}note, with "quotes"\nand newline`,
+          }),
+        ],
+        "2026-12-31",
+      );
       const parsed = parseCsvText(csv);
       const header = parsed[0]!;
       const data = parsed[1]!;
@@ -402,14 +429,18 @@ describe("audit exports", () => {
       ];
       const report = analyzeCloseDrift(rows);
       const finding = report.exactRepeats[0]!;
-      const csv = exportAuditCsv(report, [
-        record({
-          fingerprint: finding.fingerprint,
-          reviewerName: "Reviewer",
-          reviewedAt: payload,
-          note: "Note",
-        }),
-      ]);
+      const csv = exportAuditCsv(
+        report,
+        [
+          record({
+            fingerprint: finding.fingerprint,
+            reviewerName: "Reviewer",
+            reviewedAt: payload,
+            note: "Note",
+          }),
+        ],
+        "2026-12-31",
+      );
       const parsed = parseCsvText(csv);
       const header = parsed[0]!;
       const data = parsed[1]!;
@@ -441,18 +472,306 @@ describe("audit exports", () => {
       roundingMatches: [],
       filteredBelowThresholdCount: 0,
     };
-    const csv = exportAuditCsv(report, [
-      record({
-        fingerprint: "signflip:1000",
-        reviewerName: 'Quote "Name"',
-        note: "Line 1\nLine 2, with comma",
-      }),
-    ]);
+    const csv = exportAuditCsv(
+      report,
+      [
+        record({
+          fingerprint: "signflip:1000",
+          reviewerName: 'Quote "Name"',
+          note: "Line 1\nLine 2, with comma",
+        }),
+      ],
+      "2026-12-31",
+    );
     const parsed = parseCsvText(csv);
     const header = parsed[0]!;
     const data = parsed[1]!;
     expect(data[header.indexOf("labels")]).toBe("line, comma");
     expect(data[header.indexOf("reviewer_name")]).toBe('Quote "Name"');
     expect(data[header.indexOf("note")]).toBe("Line 1\nLine 2, with comma");
+  });
+});
+
+function exactFinding(
+  labels: string[],
+  fingerprint = "exact:431200",
+): DriftFinding {
+  return {
+    kind: "exact_repeat",
+    fingerprint,
+    amountCents: 431200,
+    occurrences: [],
+    distinctPeriodCount: 3,
+    distinctLabels: labels,
+    labelChanged: labels.length > 1,
+  };
+}
+
+describe("sign-off expiration and re-ask rules", () => {
+  it("adds three calendar months and clamps month-end dates", () => {
+    expect(addCalendarMonths("2026-01-15", 3)).toBe("2026-04-15");
+    expect(addCalendarMonths("2026-01-31", 3)).toBe("2026-04-30");
+    expect(addCalendarMonths("2026-11-30", 3)).toBe("2027-02-28");
+    expect(addCalendarMonths("2024-11-30", 3)).toBe("2025-02-28");
+    expect(addCalendarMonths("2023-11-30", 3)).toBe("2024-02-29");
+  });
+
+  it("keeps a sign-off active the day before the 3-month boundary and expires on the boundary", () => {
+    const finding = exactFinding(["timing"]);
+    const signOff = record({
+      reviewedAt: "2026-09-28",
+      labels: ["timing"],
+    });
+
+    expect(evaluateSignOff(signOff, finding, "2026-12-27")).toMatchObject({
+      status: "active",
+      reaskReasons: [],
+    });
+    expect(evaluateSignOff(signOff, finding, "2026-12-28")).toMatchObject({
+      status: "expired",
+      reaskReasons: ["expired_after_3_months"],
+    });
+    expect(
+      evaluateSignOff(signOff, finding, new Date(2026, 11, 27)).status,
+    ).toBe("active");
+    expect(
+      evaluateSignOff(signOff, finding, new Date(2026, 11, 28)).status,
+    ).toBe("expired");
+  });
+
+  it("re-asks when a new or altered label appears after sign-off", () => {
+    const signOff = record({
+      reviewedAt: "2026-12-01",
+      labels: ["timing", "deposits in transit"],
+    });
+    expect(
+      evaluateSignOff(
+        signOff,
+        exactFinding(["timing", "deposits in transit"]),
+        "2026-12-15",
+      ).status,
+    ).toBe("active");
+    expect(
+      evaluateSignOff(
+        signOff,
+        exactFinding(["timing", "deposits in transit", "bank fees to research"]),
+        "2026-12-15",
+      ),
+    ).toMatchObject({
+      status: "expired",
+      reaskReasons: ["label_changed"],
+    });
+    expect(
+      evaluateSignOff(
+        signOff,
+        exactFinding(["timing", "bank fees to research"]),
+        "2026-12-15",
+      ).reaskReasons,
+    ).toEqual(["label_changed"]);
+  });
+
+  it("reports both re-ask reasons when the sign-off is old and the labels changed", () => {
+    const evaluation = evaluateSignOff(
+      record({
+        reviewedAt: "2026-09-01",
+        labels: ["timing"],
+      }),
+      exactFinding(["bank fees to research"]),
+      "2026-12-01",
+    );
+    expect(evaluation.status).toBe("expired");
+    expect(evaluation.reaskReasons).toEqual([
+      "expired_after_3_months",
+      "label_changed",
+    ]);
+  });
+
+  it("treats missing sign-offs as unreviewed", () => {
+    expect(
+      evaluateSignOff(undefined, exactFinding(["timing"]), "2026-12-28"),
+    ).toEqual({
+      status: "unreviewed",
+      record: null,
+      reaskReasons: [],
+    });
+  });
+
+  it("loads v1 localStorage records without labels and expires them only by date", () => {
+    const storage = makeStorage();
+    vi.stubGlobal("localStorage", storage);
+    const datasetKey = "v1-dataset";
+    storage.setItem(
+      `recon-drift:signoffs:${datasetKey}`,
+      JSON.stringify([
+        {
+          fingerprint: "exact:431200",
+          kind: "exact_repeat",
+          amountCents: 431200,
+          reviewerName: "Brad",
+          reviewedAt: "2026-10-15",
+          note: "Known timing item",
+        },
+      ]),
+    );
+
+    const loaded = loadSignOffs(datasetKey);
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0]?.labels).toBeUndefined();
+    expect(loaded[0]?.reviewerName).toBe("Brad");
+
+    const finding = exactFinding(["timing", "deposits in transit"]);
+    expect(evaluateSignOff(loaded[0], finding, "2026-12-28").status).toBe(
+      "active",
+    );
+    expect(evaluateSignOff(loaded[0], finding, "2027-01-15")).toMatchObject({
+      status: "expired",
+      reaskReasons: ["expired_after_3_months"],
+    });
+  });
+
+  it("re-confirms an expired sign-off with a fresh reviewer, date, and label snapshot", () => {
+    const storage = makeStorage();
+    vi.stubGlobal("localStorage", storage);
+    const datasetKey = "reconfirm";
+    const original = record({
+      reviewedAt: "2026-09-01",
+      labels: ["timing"],
+      reviewerName: "Brad",
+    });
+    expect(saveSignOff(original, datasetKey)).toEqual({ ok: true });
+
+    const changed = exactFinding(["timing", "bank fees to research"]);
+    expect(
+      evaluateSignOff(loadSignOffs(datasetKey)[0], changed, "2026-12-15").status,
+    ).toBe("expired");
+
+    expect(
+      saveSignOff(
+        record({
+          reviewerName: "Casey",
+          reviewedAt: "2026-12-15",
+          note: "Reconfirmed after label change",
+          labels: ["timing", "bank fees to research"],
+        }),
+        datasetKey,
+      ),
+    ).toEqual({ ok: true });
+
+    const refreshed = loadSignOffs(datasetKey);
+    expect(refreshed).toHaveLength(1);
+    expect(refreshed[0]?.reviewerName).toBe("Casey");
+    expect(refreshed[0]?.labels).toEqual([
+      "bank fees to research",
+      "timing",
+    ]);
+    expect(evaluateSignOff(refreshed[0], changed, "2026-12-15").status).toBe(
+      "active",
+    );
+  });
+
+  it("exports expired sign-off status, re-ask reason, and prior reviewer context", async () => {
+    const file = new File([SAMPLE_CLOSE_CSV], "sample.csv", { type: "text/csv" });
+    const sheet = await parseSpreadsheetFile(file);
+    const parsed = normalizeRows([sheet], detectColumns(sheet.headers));
+    const report = analyzeCloseDrift(parsed.rows);
+    const signOffs = [
+      record({
+        fingerprint: "exact:431200",
+        reviewedAt: "2026-09-01",
+        reviewerName: "Brad",
+        note: "Old sign-off",
+        labels: ["timing"],
+      }),
+      record({
+        fingerprint: "signflip:194000",
+        kind: "sign_flip",
+        amountCents: 194000,
+        reviewedAt: "2026-12-01",
+        reviewerName: "Ada",
+        note: "Watching bounce",
+        labels: ["deposit timing"],
+      }),
+    ];
+
+    const json = JSON.parse(exportAuditJson(report, signOffs, "2026-12-15"));
+    const brad = json.findings.find(
+      (f: { fingerprint: string }) => f.fingerprint === "exact:431200",
+    );
+    expect(brad).toMatchObject({
+      acknowledged: false,
+      signOffStatus: "expired",
+      reaskReason: "expired_after_3_months; label_changed",
+      reviewerName: "Brad",
+      reviewedAt: "2026-09-01",
+      note: "Old sign-off",
+    });
+    const bouncing = json.findings.find(
+      (f: { fingerprint: string }) => f.fingerprint === "signflip:194000",
+    );
+    expect(bouncing).toMatchObject({
+      acknowledged: true,
+      signOffStatus: "active",
+      reaskReason: "",
+      reviewerName: "Ada",
+    });
+    expect(
+      json.findings.filter(
+        (f: { signOffStatus: string }) => f.signOffStatus === "active",
+      ),
+    ).toHaveLength(1);
+
+    const csv = exportAuditCsv(report, signOffs, "2026-12-15");
+    const rows = parseCsvText(csv);
+    const header = rows[0]!;
+    const byFp = new Map(
+      rows.slice(1).map((row) => [row[header.indexOf("fingerprint")], row]),
+    );
+    const bradCsv = byFp.get("exact:431200")!;
+    expect(bradCsv[header.indexOf("acknowledged")]).toBe("no");
+    expect(bradCsv[header.indexOf("sign_off_status")]).toBe("expired");
+    expect(bradCsv[header.indexOf("reask_reason")]).toBe(
+      "expired_after_3_months; label_changed",
+    );
+    expect(bradCsv[header.indexOf("reviewer_name")]).toBe("Brad");
+    expect(byFp.has("exact:194000")).toBe(false);
+  });
+
+  it("neutralizes formula payloads in the new sign-off status export columns", () => {
+    const report = {
+      exactRepeats: [
+        {
+          kind: "exact_repeat" as const,
+          fingerprint: "exact:10000",
+          amountCents: 10000,
+          occurrences: [],
+          distinctPeriodCount: 2,
+          distinctLabels: ["rent"],
+          labelChanged: false,
+        },
+      ],
+      signFlips: [],
+      roundingMatches: [],
+      filteredBelowThresholdCount: 0,
+    };
+    const csv = exportAuditCsv(
+      report,
+      [
+        record({
+          fingerprint: "exact:10000",
+          reviewerName: "=cmd",
+          reviewedAt: "2026-12-01",
+          note: "@note",
+          labels: ["rent"],
+        }),
+      ],
+      "2026-12-15",
+    );
+    const parsed = parseCsvText(csv);
+    const header = parsed[0]!;
+    const data = parsed[1]!;
+    expect(data[header.indexOf("reviewer_name")]).toBe("'=cmd");
+    expect(data[header.indexOf("note")]).toBe("'@note");
+    expect(data[header.indexOf("sign_off_status")]).toBe("active");
+    expect(data[header.indexOf("reask_reason")]).toBe("");
   });
 });
