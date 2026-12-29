@@ -8,6 +8,8 @@ export type ClockNow = Date | string;
 export type SignOffStatus = "active" | "expired" | "unreviewed";
 export type SignOffReaskReason = "expired_after_3_months" | "label_changed";
 
+export type BooksKind = "sample" | "files";
+
 export interface SignOffRecord {
   fingerprint: string;
   kind: string;
@@ -16,6 +18,7 @@ export interface SignOffRecord {
   reviewedAt: string;
   note: string;
   labels?: string[];
+  accounts?: string[];
 }
 
 export interface SignOffWriteResult {
@@ -59,6 +62,10 @@ function signOffStorageKey(datasetKey: string): string {
   return `recon-drift:signoffs:${datasetKey}`;
 }
 
+function booksStorageKey(kind: BooksKind): string {
+  return `recon-drift:signoffs:v3:${kind}`;
+}
+
 function getStorage(): Storage | null {
   try {
     const storage = (globalThis as { localStorage?: Storage }).localStorage;
@@ -96,10 +103,40 @@ export function normalizeSignOffLabels(labels: readonly string[]): string[] {
   ].sort();
 }
 
+export function normalizeSignOffAccounts(accounts: readonly string[]): string[] {
+  return [
+    ...new Set(
+      accounts
+        .map((account) => account.trim().toLowerCase().replace(/\s+/g, " "))
+        .filter((account) => account !== ""),
+    ),
+  ].sort();
+}
+
+export function accountsFromFinding(finding: DriftFinding): string[] {
+  return normalizeSignOffAccounts(finding.occurrences.map((row) => row.account));
+}
+
 function storedLabels(value: SignOffRecord): string[] | undefined {
   const raw = (value as SignOffRecord & { labels?: unknown }).labels;
   if (!isStringArray(raw)) return undefined;
   return normalizeSignOffLabels(raw);
+}
+
+function storedAccounts(value: SignOffRecord): string[] | undefined {
+  const raw = (value as SignOffRecord & { accounts?: unknown }).accounts;
+  if (!isStringArray(raw)) return undefined;
+  return normalizeSignOffAccounts(raw);
+}
+
+function accountsEqual(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((account, index) => account === right[index]);
+}
+
+function recordIdentity(record: SignOffRecord): string {
+  const accounts = storedAccounts(record) ?? [];
+  return `${record.fingerprint}\u0000${accounts.join("\u0000")}`;
 }
 
 function canonicalizeRecord(value: SignOffRecord): SignOffRecord {
@@ -113,23 +150,31 @@ function canonicalizeRecord(value: SignOffRecord): SignOffRecord {
   };
   const labels = storedLabels(value);
   if (labels) record.labels = labels;
+  const accounts = storedAccounts(value);
+  if (accounts) record.accounts = accounts;
   return record;
 }
 
-function parseStoredSignOffs(raw: string | null): SignOffRecord[] {
+function parseStoredSignOffs(
+  raw: string | null,
+  identity: "fingerprint" | "fingerprint+accounts" = "fingerprint",
+): SignOffRecord[] {
   if (!raw) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    const byFingerprint = new Map<string, SignOffRecord>();
+    const byIdentity = new Map<string, SignOffRecord>();
     for (const value of parsed) {
       if (!isSignOffRecord(value)) continue;
-      if (byFingerprint.has(value.fingerprint)) {
-        byFingerprint.delete(value.fingerprint);
+      const record = canonicalizeRecord(value);
+      const key =
+        identity === "fingerprint" ? record.fingerprint : recordIdentity(record);
+      if (byIdentity.has(key)) {
+        byIdentity.delete(key);
       }
-      byFingerprint.set(value.fingerprint, canonicalizeRecord(value));
+      byIdentity.set(key, record);
     }
-    return [...byFingerprint.values()];
+    return [...byIdentity.values()];
   } catch {
     return [];
   }
@@ -242,10 +287,157 @@ export function addCalendarMonths(
 
 function labelsChanged(record: SignOffRecord, finding: DriftFinding): boolean {
   if (!record.labels) return false;
-  const signed = normalizeSignOffLabels(record.labels);
+  const signed = new Set(normalizeSignOffLabels(record.labels));
   const current = normalizeSignOffLabels(finding.distinctLabels);
-  if (signed.length !== current.length) return true;
-  return signed.some((label, index) => label !== current[index]);
+  return current.some((label) => !signed.has(label));
+}
+
+export function matchSignOff(
+  signOffs: readonly SignOffRecord[],
+  finding: DriftFinding,
+): SignOffRecord | undefined {
+  const findingAccounts = accountsFromFinding(finding);
+  let accountless: SignOffRecord | undefined;
+  let matched: SignOffRecord | undefined;
+  for (const record of signOffs) {
+    if (record.fingerprint !== finding.fingerprint) continue;
+    const stored = storedAccounts(record);
+    if (stored && stored.length > 0) {
+      if (accountsEqual(stored, findingAccounts)) matched = record;
+      continue;
+    }
+    accountless = record;
+  }
+  return matched ?? accountless;
+}
+
+function allFindings(report: DriftReport): DriftFinding[] {
+  return [
+    ...report.exactRepeats,
+    ...report.signFlips,
+    ...report.roundingMatches,
+  ];
+}
+
+function readStorageItem(key: string): string | null {
+  const storage = getStorage();
+  if (!storage) return null;
+  return storage.getItem(key);
+}
+
+function writeBooksSignOffs(
+  kind: BooksKind,
+  records: SignOffRecord[],
+): SignOffWriteResult {
+  try {
+    const storage = getStorage();
+    if (!storage) {
+      return { ok: false, error: "Browser storage is unavailable." };
+    }
+    storage.setItem(booksStorageKey(kind), JSON.stringify(records));
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: storageError(error) };
+  }
+}
+
+function loadBooksSignOffs(kind: BooksKind): SignOffRecord[] {
+  try {
+    return parseStoredSignOffs(
+      readStorageItem(booksStorageKey(kind)),
+      "fingerprint+accounts",
+    );
+  } catch {
+    return [];
+  }
+}
+
+function findingForFingerprint(
+  findings: readonly DriftFinding[],
+  fingerprint: string,
+): DriftFinding | undefined {
+  return findings.find((finding) => finding.fingerprint === fingerprint);
+}
+
+export function loadSignOffsForBooks(
+  kind: BooksKind,
+  rows: readonly CloseRow[],
+  findings: readonly DriftFinding[],
+): SignOffRecord[] {
+  const booksRecords = loadBooksSignOffs(kind);
+  const legacyRecords = loadSignOffs(computeDatasetKey([...rows]));
+  const merged = [...booksRecords];
+  const seen = new Set(merged.map((record) => recordIdentity(record)));
+  let migrated = false;
+
+  for (const legacy of legacyRecords) {
+    const finding = findingForFingerprint(findings, legacy.fingerprint);
+    const accounts = finding ? accountsFromFinding(finding) : [];
+    const migratedRecord =
+      accounts.length > 0 ? { ...legacy, accounts } : { ...legacy };
+    const identity = recordIdentity(migratedRecord);
+    if (seen.has(identity) || seen.has(recordIdentity(legacy))) {
+      continue;
+    }
+    merged.push(canonicalizeRecord(migratedRecord));
+    seen.add(identity);
+    if (accounts.length > 0) migrated = true;
+  }
+
+  if (migrated) {
+    const persistable = merged.filter((record) => {
+      const accounts = storedAccounts(record);
+      return Boolean(accounts && accounts.length > 0);
+    });
+    writeBooksSignOffs(kind, persistable);
+  }
+
+  return merged;
+}
+
+export function saveSignOffForBooks(
+  record: SignOffRecord,
+  kind: BooksKind,
+  rows: readonly CloseRow[],
+): SignOffWriteResult {
+  const accounts = storedAccounts(record) ?? [];
+  if (accounts.length === 0) {
+    return saveSignOff(record, computeDatasetKey([...rows]));
+  }
+
+  try {
+    const records = loadBooksSignOffs(kind).filter(
+      (item) => recordIdentity(item) !== recordIdentity({ ...record, accounts }),
+    );
+    records.push(canonicalizeRecord({ ...record, accounts }));
+    return writeBooksSignOffs(kind, records);
+  } catch (error) {
+    return { ok: false, error: storageError(error) };
+  }
+}
+
+export function removeSignOffForBooks(
+  fingerprint: string,
+  accounts: readonly string[],
+  kind: BooksKind,
+  rows: readonly CloseRow[],
+): SignOffWriteResult {
+  const normalized = normalizeSignOffAccounts(accounts);
+  const legacyResult = removeSignOff(fingerprint, computeDatasetKey([...rows]));
+  if (normalized.length === 0) return legacyResult;
+
+  try {
+    const records = loadBooksSignOffs(kind).filter((item) => {
+      if (item.fingerprint !== fingerprint) return true;
+      const stored = storedAccounts(item) ?? [];
+      return !accountsEqual(stored, normalized);
+    });
+    const booksResult = writeBooksSignOffs(kind, records);
+    if (!booksResult.ok) return booksResult;
+    return legacyResult.ok ? booksResult : legacyResult;
+  } catch (error) {
+    return { ok: false, error: storageError(error) };
+  }
 }
 
 export function evaluateSignOff(
@@ -310,16 +502,11 @@ function auditRows(
   signOffs: SignOffRecord[],
   now: ClockNow,
 ) {
-  const byFingerprint = new Map(signOffs.map((signOff) => [signOff.fingerprint, signOff]));
-  const findings: DriftFinding[] = [
-    ...report.exactRepeats,
-    ...report.signFlips,
-    ...report.roundingMatches,
-  ];
+  const findings = allFindings(report);
 
   return findings.map((finding) => {
     const evaluation = evaluateSignOff(
-      byFingerprint.get(finding.fingerprint),
+      matchSignOff(signOffs, finding),
       finding,
       now,
     );

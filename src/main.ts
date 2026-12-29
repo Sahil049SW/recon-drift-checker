@@ -7,14 +7,16 @@ import {
 } from "./parser";
 import { SAMPLE_CLOSE_CSV } from "./sample";
 import {
-  computeDatasetKey,
+  accountsFromFinding,
   evaluateSignOff,
   exportAuditCsv,
   exportAuditJson,
-  loadSignOffs,
+  loadSignOffsForBooks,
+  matchSignOff,
   reaskReasonLabel,
-  removeSignOff,
-  saveSignOff,
+  removeSignOffForBooks,
+  saveSignOffForBooks,
+  type BooksKind,
   type SignOffEvaluation,
   type SignOffRecord,
 } from "./signoff";
@@ -61,7 +63,7 @@ let parsed: ParseResult | null = null;
 let report: DriftReport | null = null;
 let thresholdCents = 2500;
 let includeRounding = false;
-let datasetKey = "empty";
+let booksKind: BooksKind = "files";
 let signOffs: SignOffRecord[] = [];
 let activeSignOffFingerprint: string | null = null;
 let loadErrors: string[] = [];
@@ -98,11 +100,14 @@ fileInput.multiple = true;
 fileInput.accept = ".csv,.xlsx";
 fileInput.setAttribute("aria-label", "Choose CSV or XLSX close files");
 const sampleButton = button("Load 6-Month Sample Close", "btn btn-primary", () => {
-  void loadFiles([
-    new File([SAMPLE_CLOSE_CSV], "brad-6-month-sample-close.csv", {
-      type: "text/csv",
-    }),
-  ]);
+  void loadFiles(
+    [
+      new File([SAMPLE_CLOSE_CSV], "brad-6-month-sample-close.csv", {
+        type: "text/csv",
+      }),
+    ],
+    "sample",
+  );
 });
 dropzoneActions.append(fileInput, sampleButton);
 const dropStatus = el("div", "drop-status");
@@ -236,18 +241,24 @@ function renderDropStatus(): void {
   }
 }
 
-function setDatasetContext(nextKey: string): void {
-  if (nextKey === datasetKey) return;
-  datasetKey = nextKey;
-  signOffs = loadSignOffs(datasetKey);
-  activeSignOffFingerprint = null;
+function currentFindings(): DriftFinding[] {
+  if (!report) return [];
+  return [...report.exactRepeats, ...report.signFlips, ...report.roundingMatches];
+}
+
+function reloadSignOffs(): void {
+  if (!parsed || !report) {
+    signOffs = [];
+    return;
+  }
+  signOffs = loadSignOffsForBooks(booksKind, parsed.rows, currentFindings());
 }
 
 function refreshAnalysis(renderMappingBar = false): void {
   if (sheets.length === 0 || !mapping) {
     parsed = null;
     report = null;
-    setDatasetContext("empty");
+    signOffs = [];
   } else {
     parsed = normalizeRows(sheets, mapping, 6);
     report = analyzeCloseDrift(parsed.rows, {
@@ -255,7 +266,7 @@ function refreshAnalysis(renderMappingBar = false): void {
       includeRounding,
       roundingToleranceCents: 100,
     });
-    setDatasetContext(computeDatasetKey(parsed.rows));
+    reloadSignOffs();
   }
   if (renderMappingBar) renderMapping();
   updateControls();
@@ -271,7 +282,10 @@ function updateControls(): void {
   exportJsonButton.disabled = disabled;
 }
 
-async function loadFiles(fileList: FileList | File[]): Promise<void> {
+async function loadFiles(
+  fileList: FileList | File[],
+  source: BooksKind = "files",
+): Promise<void> {
   if (loadingFiles) return;
   const files = Array.from(fileList);
   if (files.length === 0) return;
@@ -291,6 +305,7 @@ async function loadFiles(fileList: FileList | File[]): Promise<void> {
     sheets = loaded;
     headers = sheets[0]?.headers ?? [];
     mapping = detectColumns(headers);
+    booksKind = source;
     activeSignOffFingerprint = null;
     resolvedOpen = false;
     workspace.hidden = false;
@@ -425,12 +440,8 @@ function makeColumnField(
   return field;
 }
 
-function findSignOff(fingerprint: string): SignOffRecord | undefined {
-  return signOffs.find((signOff) => signOff.fingerprint === fingerprint);
-}
-
 function findingEvaluation(finding: DriftFinding): SignOffEvaluation {
-  return evaluateSignOff(findSignOff(finding.fingerprint), finding, new Date());
+  return evaluateSignOff(matchSignOff(signOffs, finding), finding, new Date());
 }
 
 function isActivelyAcknowledged(finding: DriftFinding): boolean {
@@ -449,9 +460,14 @@ function appendPriorSignOffMeta(stamp: HTMLElement, signOff: SignOffRecord): voi
   }
 }
 
-function undoSignOff(fingerprint: string): void {
-  removeSignOff(fingerprint, datasetKey);
-  signOffs = loadSignOffs(datasetKey);
+function undoSignOff(finding: DriftFinding): void {
+  if (!parsed) return;
+  removeSignOffForBooks(
+    finding.fingerprint,
+    accountsFromFinding(finding),
+    booksKind,
+    parsed.rows,
+  );
   activeSignOffFingerprint = null;
   refreshAnalysis(false);
 }
@@ -475,7 +491,7 @@ function appendSignOffControl(container: HTMLElement, finding: DriftFinding): vo
     stamp.append(el("span", "badge badge-signed", "Acknowledged"));
     appendPriorSignOffMeta(stamp, signOff);
     const undoButton = button("Undo sign-off", "btn btn-quiet", () => {
-      undoSignOff(finding.fingerprint);
+      undoSignOff(finding);
     });
     area.append(stamp, undoButton);
   } else if (activeSignOffFingerprint === finding.fingerprint) {
@@ -535,7 +551,8 @@ function appendSignOffControl(container: HTMLElement, finding: DriftFinding): vo
       const reviewedAt = dateInput.value || todayIsoDate();
       errorText.hidden = true;
       errorText.textContent = "";
-      const result = saveSignOff(
+      if (!parsed) return;
+      const result = saveSignOffForBooks(
         {
           fingerprint: finding.fingerprint,
           kind: finding.kind,
@@ -544,8 +561,10 @@ function appendSignOffControl(container: HTMLElement, finding: DriftFinding): vo
           reviewedAt,
           note: noteInput.value.trim(),
           labels: [...finding.distinctLabels],
+          accounts: accountsFromFinding(finding),
         },
-        datasetKey,
+        booksKind,
+        parsed.rows,
       );
       if (!result.ok) {
         errorText.textContent =
@@ -553,7 +572,6 @@ function appendSignOffControl(container: HTMLElement, finding: DriftFinding): vo
         errorText.hidden = false;
         return;
       }
-      signOffs = loadSignOffs(datasetKey);
       activeSignOffFingerprint = null;
       refreshAnalysis(false);
     });
@@ -584,7 +602,7 @@ function appendSignOffControl(container: HTMLElement, finding: DriftFinding): vo
     if (evaluation.status === "expired") {
       area.append(
         button("Undo sign-off", "btn btn-quiet", () => {
-          undoSignOff(finding.fingerprint);
+          undoSignOff(finding);
         }),
       );
     }
@@ -927,6 +945,13 @@ function renderResults(): void {
   resultsRoot.replaceChildren();
   if (!report || !parsed) return;
   resultsRoot.append(renderMetrics(report, parsed));
+  resultsRoot.append(
+    el(
+      "p",
+      "helper-text signoff-scope-note",
+      "Sign-offs stay with the same amount and account when you load the next months of these books. A new label, a different account, or 3 months later asks you to re-confirm. The built-in sample is stored separately from uploaded files.",
+    ),
+  );
   resultsRoot.append(renderExactSection(report));
   resultsRoot.append(renderSignFlipSection(report));
   if (includeRounding) {
@@ -947,7 +972,7 @@ roundingToggle.addEventListener("change", () => {
 
 fileInput.addEventListener("change", () => {
   const files = fileInput.files;
-  if (files && files.length > 0) void loadFiles(files);
+  if (files && files.length > 0) void loadFiles(files, "files");
   fileInput.value = "";
 });
 
@@ -967,7 +992,7 @@ for (const eventName of ["dragleave", "drop"]) {
 }
 dropzone.addEventListener("drop", (event) => {
   const files = event.dataTransfer?.files;
-  if (files && files.length > 0) void loadFiles(files);
+  if (files && files.length > 0) void loadFiles(files, "files");
 });
 
 updateControls();

@@ -442,6 +442,10 @@ summary {
   font-size: 0.78rem;
 }
 
+.signoff-scope-note {
+  margin: 0 0 16px;
+}
+
 .toggle-label {
   display: inline-flex;
   gap: 9px;
