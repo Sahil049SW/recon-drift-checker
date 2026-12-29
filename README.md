@@ -1,5 +1,9 @@
 # 6-Month Reconciliation Drift Checker ("Same Difference, New Name")
 
+**Try the live tool:** [https://recon-drift-checker.sahilswain112.workers.dev](https://recon-drift-checker.sahilswain112.workers.dev)
+
+Open that link in your browser, then click **Load 6-Month Sample Close** to run the built-in sample right away. No install and no file upload.
+
 A 100% browser-local, zero-AI reconciliation checker for monthly close files (.csv and .xlsx).
 
 It compares up to 6 months of reconciling items using deterministic integer-cent math and catches the same dollar difference reappearing under different explanations month after month (for example, $4,312 called "timing" in Oct, "deposits in transit" in Nov, and "bank fees to research" in Dec).
