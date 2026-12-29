@@ -9,6 +9,7 @@ import {
   exportAuditCsv,
   exportAuditJson,
   loadSignOffs,
+  listRememberedCompanies,
   loadSignOffsForBooks,
   matchSignOff,
   removeSignOff,
@@ -334,6 +335,7 @@ describe("audit exports", () => {
     const rows = parseCsvText(csv);
     const header = rows[0]!;
     expect(header).toEqual([
+      "company",
       "fingerprint",
       "finding_type",
       "status",
@@ -917,6 +919,7 @@ describe("month-to-month sign-off carry-over", () => {
         }),
         "files",
         janJun,
+        "Northwind",
       ),
     ).toEqual({ ok: true });
 
@@ -929,6 +932,7 @@ describe("month-to-month sign-off carry-over", () => {
         ...febJulReport.signFlips,
         ...febJulReport.roundingMatches,
       ],
+      "Northwind",
     );
     const rolledFee = febJulReport.exactRepeats.find(
       (finding) => finding.fingerprint === fee.fingerprint,
@@ -989,6 +993,7 @@ describe("month-to-month sign-off carry-over", () => {
       }),
       "files",
       janJun,
+      "Northwind",
     );
 
     const rolledReport = analyzeCloseDrift(febJul);
@@ -998,7 +1003,7 @@ describe("month-to-month sign-off carry-over", () => {
     const carried = loadSignOffsForBooks("files", febJul, [
       ...rolledReport.exactRepeats,
       ...rolledReport.signFlips,
-    ]);
+    ], "Northwind");
     const evaluation = evaluateSignOff(
       matchSignOff(carried, rolled),
       rolled,
@@ -1069,6 +1074,7 @@ describe("month-to-month sign-off carry-over", () => {
       }),
       "files",
       janJun,
+      "Northwind",
     );
 
     const rolledReport = analyzeCloseDrift(febJul);
@@ -1079,7 +1085,7 @@ describe("month-to-month sign-off carry-over", () => {
       "bank fees to research",
       "deposits in transit",
     ]);
-    const carried = loadSignOffsForBooks("files", febJul, rolledReport.exactRepeats);
+    const carried = loadSignOffsForBooks("files", febJul, rolledReport.exactRepeats, "Northwind");
     expect(
       evaluateSignOff(matchSignOff(carried, rolled), rolled, "2026-12-20").status,
     ).toBe("active");
@@ -1119,6 +1125,7 @@ describe("month-to-month sign-off carry-over", () => {
       }),
       "files",
       janJun,
+      "Northwind",
     );
 
     const rolledReport = analyzeCloseDrift(febJul);
@@ -1129,6 +1136,7 @@ describe("month-to-month sign-off carry-over", () => {
       "files",
       febJul,
       rolledReport.exactRepeats,
+      "Northwind",
     );
     expect(
       evaluateSignOff(matchSignOff(carried, rolledFee), rolledFee, "2026-12-01"),
@@ -1168,13 +1176,16 @@ describe("month-to-month sign-off carry-over", () => {
       }),
       "files",
       companyA,
+      "Company A",
     );
 
     const feeB = analyzeCloseDrift(companyB).exactRepeats.find(
       (finding) => finding.amountCents === -3500,
     )!;
-    const companyBLoad = loadSignOffsForBooks("files", companyB, [feeB]);
+    const companyBLoad = loadSignOffsForBooks("files", companyB, [feeB], "Company B");
     expect(matchSignOff(companyBLoad, feeB)).toBeUndefined();
+    const companyAReload = loadSignOffsForBooks("files", companyA, [fee], "Company A");
+    expect(matchSignOff(companyAReload, fee)?.reviewerName).toBe("Brad");
   });
 
   it("does not attach a sign-off to the same amount on a different account", () => {
@@ -1204,11 +1215,12 @@ describe("month-to-month sign-off carry-over", () => {
       }),
       "files",
       booksA,
+      "Northwind",
     );
 
     const reportB = analyzeCloseDrift(booksB);
     const findingB = reportB.exactRepeats[0]!;
-    const loadedB = loadSignOffsForBooks("files", booksB, reportB.exactRepeats);
+    const loadedB = loadSignOffsForBooks("files", booksB, reportB.exactRepeats, "Northwind");
     expect(matchSignOff(loadedB, findingB)).toBeUndefined();
     expect(evaluateSignOff(matchSignOff(loadedB, findingB), findingB).status).toBe(
       "unreviewed",
@@ -1240,7 +1252,7 @@ describe("month-to-month sign-off carry-over", () => {
     expect(matchSignOff(sampleLoad, fee)?.reviewerName).toBe("Brad");
   });
 
-  it("loads v1/v2 dataset-key sign-offs for the same files and migrates them for later months", () => {
+  it("loads v1/v2 dataset-key sign-offs for the same files without assigning them to a company", () => {
     const storage = makeStorage();
     vi.stubGlobal("localStorage", storage);
 
@@ -1281,6 +1293,14 @@ describe("month-to-month sign-off carry-over", () => {
     const sameFiles = loadSignOffsForBooks("files", janJun, janReport.exactRepeats);
     expect(matchSignOff(sameFiles, fee)?.reviewerName).toBe("Brad");
 
+    const namedCompany = loadSignOffsForBooks(
+      "files",
+      janJun,
+      janReport.exactRepeats,
+      "Northwind",
+    );
+    expect(matchSignOff(namedCompany, fee)).toBeUndefined();
+
     const rolledReport = analyzeCloseDrift(febJul);
     const rolledFee = rolledReport.exactRepeats.find(
       (finding) => finding.fingerprint === fee.fingerprint,
@@ -1290,11 +1310,7 @@ describe("month-to-month sign-off carry-over", () => {
       febJul,
       rolledReport.exactRepeats,
     );
-    expect(matchSignOff(rolled, rolledFee)?.reviewerName).toBe("Brad");
-    expect(
-      evaluateSignOff(matchSignOff(rolled, rolledFee), rolledFee, "2026-12-15")
-        .status,
-    ).toBe("active");
+    expect(matchSignOff(rolled, rolledFee)).toBeUndefined();
   });
 
   it("does not silently reuse a v1/v2 sign-off after the files roll forward unless the original dataset was opened", () => {
@@ -1377,13 +1393,14 @@ describe("month-to-month sign-off carry-over", () => {
       }),
       "files",
       janJun,
+      "Northwind",
     );
 
     const rolledReport = analyzeCloseDrift(febJul);
     const rolledFee = rolledReport.exactRepeats.find(
       (finding) => finding.fingerprint === fee.fingerprint,
     )!;
-    let carried = loadSignOffsForBooks("files", febJul, rolledReport.exactRepeats);
+    let carried = loadSignOffsForBooks("files", febJul, rolledReport.exactRepeats, "Northwind");
     expect(
       evaluateSignOff(matchSignOff(carried, rolledFee), rolledFee, "2026-12-15")
         .status,
@@ -1402,22 +1419,25 @@ describe("month-to-month sign-off carry-over", () => {
         }),
         "files",
         febJul,
+        "Northwind",
       ),
     ).toEqual({ ok: true });
-    carried = loadSignOffsForBooks("files", febJul, rolledReport.exactRepeats);
+    carried = loadSignOffsForBooks("files", febJul, rolledReport.exactRepeats, "Northwind");
     expect(
       evaluateSignOff(matchSignOff(carried, rolledFee), rolledFee, "2026-12-15")
         .status,
     ).toBe("active");
 
     const json = JSON.parse(
-      exportAuditJson(rolledReport, carried, "2026-12-15"),
+      exportAuditJson(rolledReport, carried, "2026-12-15", "Northwind"),
     );
     const exported = json.findings.find(
       (finding: { fingerprint: string }) =>
         finding.fingerprint === rolledFee.fingerprint,
     );
+    expect(json.company).toBe("Northwind");
     expect(exported).toMatchObject({
+      company: "Northwind",
       acknowledged: true,
       signOffStatus: "active",
       reviewerName: "Casey",
@@ -1428,14 +1448,15 @@ describe("month-to-month sign-off carry-over", () => {
       ),
     ).toHaveLength(1);
 
-    const csv = exportAuditCsv(rolledReport, carried, "2026-12-15");
+    const csv = exportAuditCsv(rolledReport, carried, "2026-12-15", "Northwind");
     expect(csv).toContain("Casey");
+    expect(csv).toContain("Northwind");
     expect(csv).toContain("active");
 
     expect(
-      removeSignOffForBooks(rolledFee.fingerprint, ["6100"], "files", febJul),
+      removeSignOffForBooks(rolledFee.fingerprint, ["6100"], "files", febJul, "Northwind"),
     ).toEqual({ ok: true });
-    carried = loadSignOffsForBooks("files", febJul, rolledReport.exactRepeats);
+    carried = loadSignOffsForBooks("files", febJul, rolledReport.exactRepeats, "Northwind");
     expect(matchSignOff(carried, rolledFee)).toBeUndefined();
   });
 
@@ -1472,5 +1493,170 @@ describe("month-to-month sign-off carry-over", () => {
     const rolledFee = rolledReport.exactRepeats[0]!;
     const rolled = loadSignOffsForBooks("files", febMar, [rolledFee]);
     expect(matchSignOff(rolled, rolledFee)).toBeUndefined();
+  });
+
+  it("does not carry unnamed sign-offs across a different file set", () => {
+    const storage = makeStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const janJun = rollingWindowRows([
+      "2026-01",
+      "2026-02",
+      "2026-03",
+      "2026-04",
+      "2026-05",
+      "2026-06",
+    ]);
+    const febJul = rollingWindowRows([
+      "2026-02",
+      "2026-03",
+      "2026-04",
+      "2026-05",
+      "2026-06",
+      "2026-07",
+    ]);
+    const fee = analyzeCloseDrift(janJun).exactRepeats.find(
+      (finding) => finding.amountCents === -3500,
+    )!;
+    saveSignOffForBooks(
+      record({
+        fingerprint: fee.fingerprint,
+        amountCents: fee.amountCents,
+        labels: [...fee.distinctLabels],
+        accounts: ["6100"],
+      }),
+      "files",
+      janJun,
+    );
+
+    const sameLoad = loadSignOffsForBooks("files", janJun, [fee]);
+    expect(matchSignOff(sameLoad, fee)?.reviewerName).toBe("Brad");
+
+    const rolledReport = analyzeCloseDrift(febJul);
+    const rolledFee = rolledReport.exactRepeats.find(
+      (finding) => finding.fingerprint === fee.fingerprint,
+    )!;
+    const rolled = loadSignOffsForBooks("files", febJul, [rolledFee]);
+    expect(matchSignOff(rolled, rolledFee)).toBeUndefined();
+  });
+
+  it("carries account-less sign-offs across months once a company is named", () => {
+    const storage = makeStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const janJun = [
+      closeRow("2026-01", -3500, "Monthly bank maintenance fee", "", 1),
+      closeRow("2026-02", -3500, "Monthly bank maintenance fee", "", 2),
+    ];
+    const febMar = [
+      closeRow("2026-02", -3500, "Monthly bank maintenance fee", "", 1),
+      closeRow("2026-03", -3500, "Monthly bank maintenance fee", "", 2),
+    ];
+    const fee = analyzeCloseDrift(janJun).exactRepeats[0]!;
+    saveSignOffForBooks(
+      record({
+        fingerprint: fee.fingerprint,
+        amountCents: fee.amountCents,
+        labels: [...fee.distinctLabels],
+        accounts: [],
+      }),
+      "files",
+      janJun,
+      "Northwind",
+    );
+
+    const rolledReport = analyzeCloseDrift(febMar);
+    const rolledFee = rolledReport.exactRepeats[0]!;
+    const rolled = loadSignOffsForBooks(
+      "files",
+      febMar,
+      [rolledFee],
+      "Northwind",
+    );
+    expect(matchSignOff(rolled, rolledFee)?.reviewerName).toBe("Brad");
+    expect(listRememberedCompanies()).toEqual(["Northwind"]);
+  });
+
+  it("keeps save, re-confirm, and undo isolated between companies", () => {
+    const storage = makeStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const rows = [
+      closeRow("2026-01", -3500, "Monthly bank maintenance fee", "6100", 1),
+      closeRow("2026-02", -3500, "Monthly bank maintenance fee", "6100", 2),
+    ];
+    const fee = analyzeCloseDrift(rows).exactRepeats[0]!;
+    saveSignOffForBooks(
+      record({
+        fingerprint: fee.fingerprint,
+        amountCents: fee.amountCents,
+        reviewerName: "Brad",
+        labels: [...fee.distinctLabels],
+        accounts: ["6100"],
+      }),
+      "files",
+      rows,
+      "Company A",
+    );
+    saveSignOffForBooks(
+      record({
+        fingerprint: fee.fingerprint,
+        amountCents: fee.amountCents,
+        reviewerName: "Ada",
+        reviewedAt: "2026-12-20",
+        labels: [...fee.distinctLabels],
+        accounts: ["6100"],
+      }),
+      "files",
+      rows,
+      "Company B",
+    );
+
+    expect(
+      matchSignOff(
+        loadSignOffsForBooks("files", rows, [fee], "Company A"),
+        fee,
+      )?.reviewerName,
+    ).toBe("Brad");
+    expect(
+      matchSignOff(
+        loadSignOffsForBooks("files", rows, [fee], "Company B"),
+        fee,
+      )?.reviewerName,
+    ).toBe("Ada");
+
+    removeSignOffForBooks(fee.fingerprint, ["6100"], "files", rows, "Company A");
+    expect(
+      matchSignOff(
+        loadSignOffsForBooks("files", rows, [fee], "Company A"),
+        fee,
+      ),
+    ).toBeUndefined();
+    expect(
+      matchSignOff(
+        loadSignOffsForBooks("files", rows, [fee], "Company B"),
+        fee,
+      )?.reviewerName,
+    ).toBe("Ada");
+    expect(listRememberedCompanies()).toEqual(["Company A", "Company B"]);
+  });
+
+  it("includes the company in audit exports and neutralizes formula payloads", () => {
+    const rows = [
+      closeRow("2026-01", -3500, "Monthly bank maintenance fee", "6100", 1),
+      closeRow("2026-02", -3500, "Monthly bank maintenance fee", "6100", 2),
+    ];
+    const report = analyzeCloseDrift(rows);
+    const json = JSON.parse(
+      exportAuditJson(report, [], "2026-12-15", "=Northwind"),
+    );
+    expect(json.company).toBe("=Northwind");
+    expect(json.findings[0]?.company).toBe("=Northwind");
+
+    const csv = exportAuditCsv(report, [], "2026-12-15", "=Northwind");
+    const parsed = parseCsvText(csv);
+    const header = parsed[0]!;
+    expect(header[0]).toBe("company");
+    expect(parsed[1]![0]).toBe("'=Northwind");
   });
 });

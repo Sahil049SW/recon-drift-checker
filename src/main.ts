@@ -11,9 +11,12 @@ import {
   evaluateSignOff,
   exportAuditCsv,
   exportAuditJson,
+  listRememberedCompanies,
   loadSignOffsForBooks,
   matchSignOff,
+  normalizeCompanyName,
   reaskReasonLabel,
+  rememberCompany,
   removeSignOffForBooks,
   saveSignOffForBooks,
   type BooksKind,
@@ -64,6 +67,7 @@ let report: DriftReport | null = null;
 let thresholdCents = 2500;
 let includeRounding = false;
 let booksKind: BooksKind = "files";
+let activeCompany = "";
 let signOffs: SignOffRecord[] = [];
 let activeSignOffFingerprint: string | null = null;
 let loadErrors: string[] = [];
@@ -148,12 +152,31 @@ const roundingHelper = el(
 );
 roundingCluster.append(roundingLabel, roundingHelper);
 
+const companyCluster = el("div", "control-cluster company-cluster");
+const companyField = el("label", "control-field company-field");
+const companyLabel = el("span", "control-label", "Company or books");
+const companyInput = el("input", "company-input");
+companyInput.type = "text";
+companyInput.setAttribute("list", "remembered-companies");
+companyInput.setAttribute("aria-label", "Company or books name");
+companyInput.placeholder = "Name to carry sign-offs";
+companyInput.autocomplete = "off";
+const companyList = el("datalist");
+companyList.id = "remembered-companies";
+companyField.append(companyLabel, companyInput, companyList);
+const companyHelper = el(
+  "p",
+  "helper-text",
+  "Optional. Pick a name you used before, or type a new one.",
+);
+companyCluster.append(companyField, companyHelper);
+
 const exportCluster = el("div", "export-cluster");
 const exportCsvButton = button("Export Audit CSV", "btn", () => {
   if (!report) return;
   downloadFile(
     "recon-drift-audit.csv",
-    exportAuditCsv(report, signOffs, new Date()),
+    exportAuditCsv(report, signOffs, new Date(), exportCompanyLabel()),
     "text/csv;charset=utf-8",
   );
 });
@@ -161,7 +184,7 @@ const exportJsonButton = button("Export Audit JSON", "btn", () => {
   if (!report) return;
   downloadFile(
     "recon-drift-audit.json",
-    exportAuditJson(report, signOffs, new Date()),
+    exportAuditJson(report, signOffs, new Date(), exportCompanyLabel()),
     "application/json;charset=utf-8",
   );
 });
@@ -169,7 +192,7 @@ exportCsvButton.disabled = true;
 exportJsonButton.disabled = true;
 exportCluster.append(exportCsvButton, exportJsonButton);
 
-controlsBar.append(thresholdCluster, roundingCluster, exportCluster);
+controlsBar.append(companyCluster, thresholdCluster, roundingCluster, exportCluster);
 const resultsRoot = el("div", "results-root");
 workspace.append(mappingRoot, controlsBar, resultsRoot);
 
@@ -251,7 +274,65 @@ function reloadSignOffs(): void {
     signOffs = [];
     return;
   }
-  signOffs = loadSignOffsForBooks(booksKind, parsed.rows, currentFindings());
+  signOffs = loadSignOffsForBooks(
+    booksKind,
+    parsed.rows,
+    currentFindings(),
+    activeCompany,
+  );
+}
+
+function exportCompanyLabel(): string {
+  if (booksKind === "sample") return "Built-in sample";
+  return normalizeCompanyName(activeCompany);
+}
+
+function refreshCompanyOptions(): void {
+  companyList.replaceChildren();
+  for (const company of listRememberedCompanies()) {
+    const option = el("option");
+    option.value = company;
+    companyList.append(option);
+  }
+}
+
+function applyCompanyFromInput(): void {
+  if (booksKind === "sample") return;
+  const next = normalizeCompanyName(companyInput.value);
+  companyInput.value = next;
+  if (next === activeCompany) return;
+  activeCompany = next;
+  if (next) rememberCompany(next);
+  refreshCompanyOptions();
+  activeSignOffFingerprint = null;
+  refreshAnalysis(false);
+}
+
+function syncCompanyControls(): void {
+  const sampleLoaded = booksKind === "sample";
+  companyCluster.hidden = sampleLoaded;
+  companyInput.disabled = sampleLoaded;
+  if (sampleLoaded) {
+    companyInput.value = "";
+    return;
+  }
+  if (
+    document.activeElement !== companyInput &&
+    companyInput.value !== activeCompany
+  ) {
+    companyInput.value = activeCompany;
+  }
+  refreshCompanyOptions();
+}
+
+function signOffScopeNote(): string {
+  if (booksKind === "sample") {
+    return "Built-in sample. Sign-offs stay with the sample and stay separate from uploaded files.";
+  }
+  if (!activeCompany) {
+    return "No company named. Sign-offs stay with this exact file set. Name the company or books to carry them to next month.";
+  }
+  return `Reviewing ${activeCompany}. Sign-offs belong to this company only and carry to its later months. A new label or 3 months later asks you to re-confirm. A different account appears unreviewed.`;
 }
 
 function refreshAnalysis(renderMappingBar = false): void {
@@ -269,6 +350,7 @@ function refreshAnalysis(renderMappingBar = false): void {
     reloadSignOffs();
   }
   if (renderMappingBar) renderMapping();
+  syncCompanyControls();
   updateControls();
   renderDropStatus();
   renderResults();
@@ -306,6 +388,8 @@ async function loadFiles(
     headers = sheets[0]?.headers ?? [];
     mapping = detectColumns(headers);
     booksKind = source;
+    activeCompany = "";
+    companyInput.value = "";
     activeSignOffFingerprint = null;
     resolvedOpen = false;
     workspace.hidden = false;
@@ -467,6 +551,7 @@ function undoSignOff(finding: DriftFinding): void {
     accountsFromFinding(finding),
     booksKind,
     parsed.rows,
+    activeCompany,
   );
   activeSignOffFingerprint = null;
   refreshAnalysis(false);
@@ -565,6 +650,7 @@ function appendSignOffControl(container: HTMLElement, finding: DriftFinding): vo
         },
         booksKind,
         parsed.rows,
+        activeCompany,
       );
       if (!result.ok) {
         errorText.textContent =
@@ -949,7 +1035,7 @@ function renderResults(): void {
     el(
       "p",
       "helper-text signoff-scope-note",
-      "Sign-offs stay with the same amount and account when you load the next months of these books. A new label, a different account, or 3 months later asks you to re-confirm. The built-in sample is stored separately from uploaded files.",
+      signOffScopeNote(),
     ),
   );
   resultsRoot.append(renderExactSection(report));
@@ -968,6 +1054,19 @@ thresholdInput.addEventListener("input", () => {
 roundingToggle.addEventListener("change", () => {
   includeRounding = roundingToggle.checked;
   refreshAnalysis(false);
+});
+
+companyInput.addEventListener("change", () => {
+  applyCompanyFromInput();
+});
+companyInput.addEventListener("blur", () => {
+  applyCompanyFromInput();
+});
+companyInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    applyCompanyFromInput();
+  }
 });
 
 fileInput.addEventListener("change", () => {
