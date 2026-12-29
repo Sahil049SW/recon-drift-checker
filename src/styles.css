@@ -472,6 +472,14 @@ summary {
   font-size: 0.88rem;
 }
 
+.signoff-scope-copy {
+  margin: 0;
+}
+
+.signoff-scope-note .btn {
+  margin-top: 10px;
+}
+
 .toggle-label {
   display: inline-flex;
   gap: 9px;

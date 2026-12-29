@@ -434,14 +434,112 @@ export function rememberCompany(name: string): void {
   }
 }
 
+function sameSignOffItem(left: SignOffRecord, right: SignOffRecord): boolean {
+  if (left.fingerprint !== right.fingerprint) return false;
+  const leftAccounts = storedAccounts(left) ?? [];
+  const rightAccounts = storedAccounts(right) ?? [];
+  if (leftAccounts.length === 0 || rightAccounts.length === 0) return true;
+  return accountsEqual(leftAccounts, rightAccounts);
+}
+
+function withFindingAccounts(
+  record: SignOffRecord,
+  findings: readonly DriftFinding[],
+): SignOffRecord {
+  const existing = storedAccounts(record) ?? [];
+  if (existing.length > 0) return canonicalizeRecord(record);
+  const finding = findings.find((item) => item.fingerprint === record.fingerprint);
+  if (!finding) return canonicalizeRecord(record);
+  const accounts = accountsFromFinding(finding);
+  return canonicalizeRecord(
+    accounts.length > 0 ? { ...record, accounts } : record,
+  );
+}
+
+function writeDatasetSignOffs(
+  datasetKey: string,
+  records: SignOffRecord[],
+): SignOffWriteResult {
+  try {
+    const storage = getStorage();
+    if (!storage) {
+      return { ok: false, error: "Browser storage is unavailable." };
+    }
+    if (records.length === 0) {
+      storage.removeItem(signOffStorageKey(datasetKey));
+    } else {
+      storage.setItem(signOffStorageKey(datasetKey), JSON.stringify(records));
+    }
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: storageError(error) };
+  }
+}
+
+function migrateLegacySampleSignOffs(
+  rows: readonly CloseRow[],
+  findings: readonly DriftFinding[],
+): void {
+  const datasetKey = computeDatasetKey([...rows]);
+  const legacy = loadSignOffs(datasetKey);
+  if (legacy.length === 0) return;
+
+  const sampleRecords = loadBooksSignOffs("sample");
+  for (const legacyRecord of legacy) {
+    const migrated = withFindingAccounts(legacyRecord, findings);
+    if (sampleRecords.some((item) => sameSignOffItem(item, migrated))) {
+      continue;
+    }
+    sampleRecords.push(migrated);
+  }
+  writeBooksSignOffs("sample", sampleRecords);
+  writeDatasetSignOffs(datasetKey, []);
+}
+
+export function listFileSetSignOffs(rows: readonly CloseRow[]): SignOffRecord[] {
+  return loadSignOffs(computeDatasetKey([...rows]));
+}
+
+export function moveFileSetSignOffsToCompany(
+  rows: readonly CloseRow[],
+  findings: readonly DriftFinding[],
+  company: string,
+): SignOffWriteResult {
+  const named = normalizeCompanyName(company);
+  if (!named) {
+    return { ok: false, error: "Name the company or books first." };
+  }
+
+  const datasetKey = computeDatasetKey([...rows]);
+  const fileSetRecords = loadSignOffs(datasetKey);
+  if (fileSetRecords.length === 0) return { ok: true };
+
+  rememberCompany(named);
+  const companyRecords = loadCompanySignOffs(named);
+  const remaining: SignOffRecord[] = [];
+
+  for (const fileSetRecord of fileSetRecords) {
+    const moved = withFindingAccounts(fileSetRecord, findings);
+    if (companyRecords.some((item) => sameSignOffItem(item, moved))) {
+      remaining.push(fileSetRecord);
+      continue;
+    }
+    companyRecords.push(moved);
+  }
+
+  const companyResult = writeCompanySignOffs(named, companyRecords);
+  if (!companyResult.ok) return companyResult;
+  return writeDatasetSignOffs(datasetKey, remaining);
+}
+
 export function loadSignOffsForBooks(
   kind: BooksKind,
   rows: readonly CloseRow[],
   findings: readonly DriftFinding[],
   company = "",
 ): SignOffRecord[] {
-  void findings;
   if (kind === "sample") {
+    migrateLegacySampleSignOffs(rows, findings);
     return loadBooksSignOffs("sample");
   }
   const named = normalizeCompanyName(company);
@@ -501,7 +599,9 @@ export function removeSignOffForBooks(
         const stored = storedAccounts(item) ?? [];
         return !accountsEqual(stored, normalizedAccounts);
       });
-      return writeBooksSignOffs("sample", records);
+      const sampleResult = writeBooksSignOffs("sample", records);
+      if (!sampleResult.ok) return sampleResult;
+      return removeSignOff(fingerprint, computeDatasetKey([...rows]));
     } catch (error) {
       return { ok: false, error: storageError(error) };
     }

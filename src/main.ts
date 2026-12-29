@@ -11,9 +11,11 @@ import {
   evaluateSignOff,
   exportAuditCsv,
   exportAuditJson,
+  listFileSetSignOffs,
   listRememberedCompanies,
   loadSignOffsForBooks,
   matchSignOff,
+  moveFileSetSignOffsToCompany,
   normalizeCompanyName,
   reaskReasonLabel,
   rememberCompany,
@@ -325,14 +327,48 @@ function syncCompanyControls(): void {
   refreshCompanyOptions();
 }
 
+function movableFileSetSignOffs(): SignOffRecord[] {
+  if (booksKind !== "files" || !parsed || !activeCompany) return [];
+  return listFileSetSignOffs(parsed.rows);
+}
+
 function signOffScopeNote(): string {
   if (booksKind === "sample") {
     return "Built-in sample. Sign-offs stay with the sample and stay separate from uploaded files.";
   }
   if (!activeCompany) {
-    return "No company named. Sign-offs stay with this exact file set. Name the company or books to carry them to next month.";
+    return "No company named. Sign-offs stay with this exact file set. Name the company or books, then move these sign-offs into that company to carry them to next month.";
   }
-  return `Reviewing ${activeCompany}. Sign-offs belong to this company only and carry to its later months. A new label or 3 months later asks you to re-confirm. A different account appears unreviewed.`;
+  if (movableFileSetSignOffs().length > 0) {
+    return `Reviewing ${activeCompany}. Sign-offs saved for this exact file set are not in ${activeCompany} yet. Move them to keep them with this company. A company sign-off already saved for the same item is left unchanged. You'll be asked again after 3 months or if a new label appears. A different account appears unreviewed.`;
+  }
+  return `Reviewing ${activeCompany}. Sign-offs belong to this company only and carry to its later months. You'll be asked again after 3 months or if a new label appears. A different account appears unreviewed.`;
+}
+
+function renderSignOffScopeNote(): HTMLElement {
+  const note = el("div", "signoff-scope-note");
+  note.append(el("p", "signoff-scope-copy", signOffScopeNote()));
+  const movable = movableFileSetSignOffs();
+  if (movable.length > 0) {
+    note.append(
+      button(
+        `Move this file set's sign-offs to ${activeCompany}`,
+        "btn",
+        () => {
+          if (!parsed || !report) return;
+          const result = moveFileSetSignOffsToCompany(
+            parsed.rows,
+            currentFindings(),
+            activeCompany,
+          );
+          if (!result.ok) return;
+          activeSignOffFingerprint = null;
+          refreshAnalysis(false);
+        },
+      ),
+    );
+  }
+  return note;
 }
 
 function refreshAnalysis(renderMappingBar = false): void {
@@ -1031,13 +1067,7 @@ function renderResults(): void {
   resultsRoot.replaceChildren();
   if (!report || !parsed) return;
   resultsRoot.append(renderMetrics(report, parsed));
-  resultsRoot.append(
-    el(
-      "p",
-      "helper-text signoff-scope-note",
-      signOffScopeNote(),
-    ),
-  );
+  resultsRoot.append(renderSignOffScopeNote());
   resultsRoot.append(renderExactSection(report));
   resultsRoot.append(renderSignFlipSection(report));
   if (includeRounding) {

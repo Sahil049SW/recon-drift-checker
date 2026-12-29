@@ -9,9 +9,11 @@ import {
   exportAuditCsv,
   exportAuditJson,
   loadSignOffs,
+  listFileSetSignOffs,
   listRememberedCompanies,
   loadSignOffsForBooks,
   matchSignOff,
+  moveFileSetSignOffsToCompany,
   removeSignOff,
   removeSignOffForBooks,
   saveSignOff,
@@ -1658,5 +1660,142 @@ describe("month-to-month sign-off carry-over", () => {
     const header = parsed[0]!;
     expect(header[0]).toBe("company");
     expect(parsed[1]![0]).toBe("'=Northwind");
+  });
+
+  it("moves unnamed and v1/v2 file-set sign-offs into a named company without overwriting", () => {
+    const storage = makeStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const rows = rollingWindowRows(["2026-01", "2026-02"]);
+    const report = analyzeCloseDrift(rows);
+    const fee = report.exactRepeats.find(
+      (finding) => finding.amountCents === -3500,
+    )!;
+
+    saveSignOffForBooks(
+      record({
+        fingerprint: fee.fingerprint,
+        amountCents: fee.amountCents,
+        reviewerName: "Brad",
+        labels: [...fee.distinctLabels],
+        accounts: ["6100"],
+      }),
+      "files",
+      rows,
+    );
+    expect(
+      matchSignOff(loadSignOffsForBooks("files", rows, [fee]), fee)?.reviewerName,
+    ).toBe("Brad");
+    expect(
+      matchSignOff(
+        loadSignOffsForBooks("files", rows, [fee], "Northwind"),
+        fee,
+      ),
+    ).toBeUndefined();
+    expect(listFileSetSignOffs(rows)).toHaveLength(1);
+
+    expect(
+      moveFileSetSignOffsToCompany(rows, report.exactRepeats, "Northwind"),
+    ).toEqual({ ok: true });
+    expect(listFileSetSignOffs(rows)).toEqual([]);
+    expect(
+      matchSignOff(
+        loadSignOffsForBooks("files", rows, [fee], "Northwind"),
+        fee,
+      )?.reviewerName,
+    ).toBe("Brad");
+
+    storage.setItem(
+      `recon-drift:signoffs:${computeDatasetKey(rows)}`,
+      JSON.stringify([
+        {
+          fingerprint: fee.fingerprint,
+          kind: "exact_repeat",
+          amountCents: fee.amountCents,
+          reviewerName: "Legacy Reviewer",
+          reviewedAt: "2026-11-01",
+          note: "v1 record",
+        },
+      ]),
+    );
+    saveSignOffForBooks(
+      record({
+        fingerprint: fee.fingerprint,
+        amountCents: fee.amountCents,
+        reviewerName: "Casey",
+        reviewedAt: "2026-12-20",
+        labels: [...fee.distinctLabels],
+        accounts: ["6100"],
+      }),
+      "files",
+      rows,
+      "Northwind",
+    );
+    expect(
+      moveFileSetSignOffsToCompany(rows, report.exactRepeats, "Northwind"),
+    ).toEqual({ ok: true });
+    expect(
+      matchSignOff(
+        loadSignOffsForBooks("files", rows, [fee], "Northwind"),
+        fee,
+      )?.reviewerName,
+    ).toBe("Casey");
+    expect(listFileSetSignOffs(rows)[0]?.reviewerName).toBe("Legacy Reviewer");
+  });
+
+  it("migrates v1/v2 sample sign-offs into the sample store and keeps undo from restoring them", async () => {
+    const storage = makeStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const file = new File([SAMPLE_CLOSE_CSV], "brad-6-month-sample-close.csv", {
+      type: "text/csv",
+    });
+    const sheet = await parseSpreadsheetFile(file);
+    const parsed = normalizeRows([sheet], detectColumns(sheet.headers));
+    const report = analyzeCloseDrift(parsed.rows);
+    const fee = report.exactRepeats.find(
+      (finding) => finding.amountCents === -3500,
+    )!;
+
+    storage.setItem(
+      `recon-drift:signoffs:${computeDatasetKey(parsed.rows)}`,
+      JSON.stringify([
+        {
+          fingerprint: fee.fingerprint,
+          kind: "exact_repeat",
+          amountCents: fee.amountCents,
+          reviewerName: "Brad",
+          reviewedAt: "2026-12-01",
+          note: "Sample v1 sign-off",
+        },
+      ]),
+    );
+
+    const migrated = loadSignOffsForBooks(
+      "sample",
+      parsed.rows,
+      report.exactRepeats,
+    );
+    expect(matchSignOff(migrated, fee)?.reviewerName).toBe("Brad");
+    expect(listFileSetSignOffs(parsed.rows)).toEqual([]);
+    expect(
+      storage.getItem(`recon-drift:signoffs:v3:sample`),
+    ).toContain("Brad");
+
+    expect(
+      removeSignOffForBooks(
+        fee.fingerprint,
+        ["6100"],
+        "sample",
+        parsed.rows,
+      ),
+    ).toEqual({ ok: true });
+    const afterUndo = loadSignOffsForBooks(
+      "sample",
+      parsed.rows,
+      report.exactRepeats,
+    );
+    expect(matchSignOff(afterUndo, fee)).toBeUndefined();
+    expect(listFileSetSignOffs(parsed.rows)).toEqual([]);
   });
 });
