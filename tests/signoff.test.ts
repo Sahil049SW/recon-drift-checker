@@ -1139,6 +1139,44 @@ describe("month-to-month sign-off carry-over", () => {
     });
   });
 
+  it("does not share a sign-off across two companies with the same amount, account, and label", () => {
+    const storage = makeStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const companyA = [
+      closeRow("2026-01", -3500, "Monthly bank maintenance fee", "6100", 1),
+      closeRow("2026-02", -3500, "Monthly bank maintenance fee", "6100", 2),
+      closeRow("2026-01", 88000, "Company A prepaid rent", "1400", 3),
+      closeRow("2026-02", 88000, "Company A prepaid rent", "1400", 4),
+    ];
+    const companyB = [
+      closeRow("2026-01", -3500, "Monthly bank maintenance fee", "6100", 1),
+      closeRow("2026-02", -3500, "Monthly bank maintenance fee", "6100", 2),
+      closeRow("2026-01", 125000, "Company B prepaid insurance", "1410", 3),
+      closeRow("2026-02", 125000, "Company B prepaid insurance", "1410", 4),
+    ];
+    const fee = analyzeCloseDrift(companyA).exactRepeats.find(
+      (finding) => finding.amountCents === -3500,
+    )!;
+    saveSignOffForBooks(
+      record({
+        fingerprint: fee.fingerprint,
+        amountCents: fee.amountCents,
+        reviewerName: "Brad",
+        labels: [...fee.distinctLabels],
+        accounts: ["6100"],
+      }),
+      "files",
+      companyA,
+    );
+
+    const feeB = analyzeCloseDrift(companyB).exactRepeats.find(
+      (finding) => finding.amountCents === -3500,
+    )!;
+    const companyBLoad = loadSignOffsForBooks("files", companyB, [feeB]);
+    expect(matchSignOff(companyBLoad, feeB)).toBeUndefined();
+  });
+
   it("does not attach a sign-off to the same amount on a different account", () => {
     const storage = makeStorage();
     vi.stubGlobal("localStorage", storage);
