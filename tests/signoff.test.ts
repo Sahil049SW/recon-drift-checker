@@ -775,3 +775,141 @@ describe("sign-off expiration and re-ask rules", () => {
     expect(data[header.indexOf("reask_reason")]).toBe("");
   });
 });
+
+function closeRow(
+  period: string,
+  amountCents: number,
+  label: string,
+  account: string,
+  rowNumber: number,
+): CloseRow {
+  return {
+    id: `close.csv:${rowNumber}`,
+    period,
+    periodKey: period,
+    periodSortKey: `${period}-00`,
+    amountCents,
+    label,
+    account,
+    sourceFile: "close.csv",
+    rowNumber,
+  };
+}
+
+function rollingWindowRows(
+  periods: string[],
+  extras: Array<{
+    period: string;
+    amountCents: number;
+    label: string;
+    account: string;
+  }> = [],
+): CloseRow[] {
+  const rows: CloseRow[] = [];
+  let rowNumber = 1;
+  for (const period of periods) {
+    rows.push(
+      closeRow(
+        period,
+        -3500,
+        "Monthly bank maintenance fee",
+        "6100",
+        rowNumber++,
+      ),
+    );
+  }
+  for (const extra of extras) {
+    rows.push(
+      closeRow(
+        extra.period,
+        extra.amountCents,
+        extra.label,
+        extra.account,
+        rowNumber++,
+      ),
+    );
+  }
+  return rows;
+}
+
+describe("month-to-month sign-off carry-over", () => {
+  it("keeps a saved sign-off after the same books roll forward one month", () => {
+    const storage = makeStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const janJun = rollingWindowRows(
+      ["2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06"],
+      [
+        { period: "2026-04", amountCents: 431200, label: "timing", account: "1200" },
+        {
+          period: "2026-05",
+          amountCents: 431200,
+          label: "deposits in transit",
+          account: "1200",
+        },
+        {
+          period: "2026-06",
+          amountCents: 431200,
+          label: "bank fees to research",
+          account: "1200",
+        },
+      ],
+    );
+    const febJul = rollingWindowRows(
+      ["2026-02", "2026-03", "2026-04", "2026-05", "2026-06", "2026-07"],
+      [
+        { period: "2026-04", amountCents: 431200, label: "timing", account: "1200" },
+        {
+          period: "2026-05",
+          amountCents: 431200,
+          label: "deposits in transit",
+          account: "1200",
+        },
+        {
+          period: "2026-06",
+          amountCents: 431200,
+          label: "bank fees to research",
+          account: "1200",
+        },
+        {
+          period: "2026-07",
+          amountCents: 431200,
+          label: "bank fees to research",
+          account: "1200",
+        },
+      ],
+    );
+
+    const janJunReport = analyzeCloseDrift(janJun);
+    const fee = janJunReport.exactRepeats.find((finding) => finding.amountCents === -3500)!;
+    expect(fee).toBeTruthy();
+
+    const janJunKey = computeDatasetKey(janJun);
+    expect(
+      saveSignOff(
+        record({
+          fingerprint: fee.fingerprint,
+          amountCents: fee.amountCents,
+          labels: [...fee.distinctLabels],
+        }),
+        janJunKey,
+      ),
+    ).toEqual({ ok: true });
+
+    const febJulKey = computeDatasetKey(febJul);
+    const carried = loadSignOffs(febJulKey);
+    expect(carried.map((item) => item.fingerprint)).toContain(fee.fingerprint);
+
+    const febJulReport = analyzeCloseDrift(febJul);
+    const rolledFee = febJulReport.exactRepeats.find(
+      (finding) => finding.fingerprint === fee.fingerprint,
+    )!;
+    expect(
+      evaluateSignOff(
+        carried.find((item) => item.fingerprint === fee.fingerprint),
+        rolledFee,
+        "2026-12-31",
+      ).status,
+    ).toBe("active");
+  });
+});
