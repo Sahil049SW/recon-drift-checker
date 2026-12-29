@@ -356,7 +356,8 @@ summary {
 
 .select,
 .text-input,
-.threshold-input {
+.threshold-input,
+.company-input {
   width: 100%;
   min-width: 0;
   min-height: 38px;
@@ -416,6 +417,21 @@ summary {
   padding: 16px 20px;
 }
 
+.company-cluster {
+  grid-column: 1 / -1;
+}
+
+.company-field {
+  grid-template-columns: auto minmax(220px, 360px);
+  align-items: center;
+  gap: 10px;
+}
+
+.company-input {
+  min-width: 0;
+  width: 100%;
+}
+
 .control-cluster {
   min-width: 0;
 }
@@ -424,6 +440,10 @@ summary {
   grid-template-columns: auto minmax(82px, 110px);
   align-items: center;
   gap: 10px;
+}
+
+.control-field.company-field {
+  grid-template-columns: auto minmax(220px, 360px);
 }
 
 .control-label {
@@ -440,6 +460,24 @@ summary {
   margin: 4px 0 0;
   color: var(--ink-muted);
   font-size: 0.78rem;
+}
+
+.signoff-scope-note {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--sage);
+  border-radius: 3px;
+  background: var(--sage-wash);
+  color: var(--sage-deep);
+  font-size: 0.88rem;
+}
+
+.signoff-scope-copy {
+  margin: 0;
+}
+
+.signoff-scope-note .btn {
+  margin-top: 10px;
 }
 
 .toggle-label {
@@ -976,6 +1014,10 @@ summary {
     align-items: start;
   }
 
+  .company-cluster {
+    grid-column: 1 / -1;
+  }
+
   .export-cluster {
     grid-column: 1 / -1;
     justify-content: flex-start;
@@ -1045,6 +1087,10 @@ summary {
 
   .control-field {
     grid-template-columns: 1fr minmax(100px, 130px);
+  }
+
+  .control-field.company-field {
+    grid-template-columns: 1fr;
   }
 
   .export-cluster {
