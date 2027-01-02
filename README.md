@@ -30,9 +30,9 @@ Includes a 1-click "Load 6-Month Sample Close" dataset so you can test every rul
     npm run build
     npm run dev
 
-## Need a Silent Failure Audit?
+## Billing Bug Fix
 
-I run a $149 Read-Only Silent Failure Audit for backend, billing, and reconciliation pipelines: 48-hour written report with patch recommendations, no meetings, no production writes (fix PRs quoted separately).
+I'll find and fix up to 3 billing or webhook bugs and deliver them as a pull request with tests within 5 days. $249 flat, paid after you merge.
 
 - Details: https://sahil-portfolio-14d.pages.dev/#silent-failure-audit
-- Direct checkout: https://wise.com/pay/r/13sEZQwK3deKoxU
+- Start: email swainsahil079@gmail.com with your repo link. Read access is enough to start.

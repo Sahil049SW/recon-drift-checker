@@ -200,23 +200,21 @@ workspace.append(mappingRoot, controlsBar, resultsRoot);
 
 const footer = el("footer", "audit-cta");
 const auditCopy = el("div", "audit-copy");
-const auditTitle = el("p", "audit-title", "Sahil's $149 Silent Failure Audit");
+const auditTitle = el("p", "audit-title", "Sahil's $249 Billing Bug Fix");
 const auditDescription = el(
   "p",
   "audit-description",
-  "Read-only, with a 48-hour written report and patch recommendations. No meetings, no production writes. Fix PRs quoted separately.",
+  "Up to 3 billing or webhook bugs found and fixed, in a pull request with tests within 5 days. $249 flat, paid after you merge.",
 );
 auditCopy.append(auditTitle, auditDescription);
 const auditLinks = el("div", "audit-links");
-const auditDetailsLink = el("a", "btn", "Read the audit details");
+const auditDetailsLink = el("a", "btn", "See offer details");
 auditDetailsLink.href = "https://sahil-portfolio-14d.pages.dev/#silent-failure-audit";
 auditDetailsLink.target = "_blank";
 auditDetailsLink.rel = "noopener noreferrer";
-const wiseLink = el("a", "btn btn-primary", "Pay $149 via Wise");
-wiseLink.href = "https://wise.com/pay/r/13sEZQwK3deKoxU";
-wiseLink.target = "_blank";
-wiseLink.rel = "noopener noreferrer";
-auditLinks.append(auditDetailsLink, wiseLink);
+const emailLink = el("a", "btn btn-primary", "Email me your repo");
+emailLink.href = "mailto:swainsahil079@gmail.com?subject=Billing%20Bug%20Fix";
+auditLinks.append(auditDetailsLink, emailLink);
 footer.append(auditCopy, auditLinks);
 
 shell.append(masthead, workspace, footer);
